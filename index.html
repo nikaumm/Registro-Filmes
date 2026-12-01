@@ -3,32 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Resgistro de Filmes</title>
-  <script>
-    document.documentElement.dataset.tema =
-      localStorage.getItem("tema") ||
-      (matchMedia("(prefers-color-scheme: dark)").matches ? "escuro" : "claro");
-  </script>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' https://image.tmdb.org data:; connect-src https://omdjovzztlopcwemmklf.supabase.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Registro de Filmes</title>
+  <script src="tema.js"></script>
   <link rel="stylesheet" href="estilo.css">
 </head>
 <body>
-  <main>
-    <div class="topo">
-      <h1>Registro de Filmes</h1>
-      <button id="trocar-tema" type="button" class="secundario">Modo escuro</button>
+  <header class="topo">
+    <div class="topo-interno">
+      <span class="marca">Registro de Filmes</span>
+      <nav id="abas" class="abas" aria-label="Seções" hidden>
+        <a href="#painel" data-aba="painel">Painel</a>
+        <a href="#registrar" data-aba="registrar">Registrar</a>
+        <a href="#ano" data-aba="ano">Por ano</a>
+        <a href="#perfil" data-aba="perfil">Perfil</a>
+      </nav>
+      <div class="topo-acoes">
+        <button id="trocar-tema" type="button" class="discreto">Modo escuro</button>
+        <button id="sair" type="button" class="discreto" hidden>Sair</button>
+      </div>
     </div>
+  </header>
 
+  <main>
     <div id="aviso-pausado" class="alerta" role="alert" hidden>
       <p id="aviso-pausado-texto"></p>
-      <p>
-        <a id="link-supabase" href="https://supabase.com/dashboard" target="_blank" rel="noopener">Abrir o painel do Supabase</a>
+      <p class="alerta-acoes">
+        <a id="link-supabase" href="https://supabase.com/dashboard" target="_blank" rel="noopener noreferrer">Abrir o painel do Supabase</a>
         <button id="tentar-de-novo" type="button" class="secundario">Tentar de novo</button>
       </p>
     </div>
 
-    <section id="tela-login">
-      <h2>Entrar</h2>
-      <form id="form-login">
+    <!-- Login -->
+    <section id="tela-login" class="cartao login" aria-labelledby="t-login">
+      <h1 id="t-login">Entrar</h1>
+      <form id="form-login" class="formulario">
         <label>E-mail <input id="email" type="email" required autocomplete="username"></label>
         <label for="senha">Senha</label>
         <div class="campo-senha">
@@ -39,68 +49,237 @@
       </form>
     </section>
 
-    <section id="tela-app" hidden>
-      <button id="sair" type="button" class="secundario">Sair</button>
+    <div id="tela-app" hidden>
+      <!-- Aba: Painel -->
+      <section id="aba-painel" class="aba" aria-labelledby="t-painel">
+        <h1 id="t-painel" class="titulo-aba">Painel</h1>
+        <div id="kpis" class="kpis"></div>
 
-      <h2>Painel</h2>
-      <div id="kpis" class="kpis"></div>
-      <div class="graficos">
-        <div><canvas id="grafico-ano"></canvas></div>
-        <div><canvas id="grafico-genero"></canvas></div>
-      </div>
+        <article class="cartao destaque">
+          <div class="cartao-cabeca">
+            <h2>Últimos filmes</h2>
+            <span class="sutil">Nota dos 10 mais recentes</span>
+          </div>
+          <div class="grafico grafico-alto"><canvas id="grafico-ultimos" role="img" aria-label="Notas dos últimos filmes assistidos"></canvas></div>
+        </article>
 
-      <div class="registros">
-        <section class="bloco">
-          <h2>Registrar filme</h2>
-          <form id="form-filme">
-            <label>Título <input id="titulo" required></label>
-            <div id="candidatos" class="opcoes"></div>
-            <label>Nota de 0 a 10 <input id="nota" type="number" min="0" max="10" step="0.05" required></label>
-            <label>Data em que assistiu <input id="data" type="date" required></label>
-            <label>Gênero <input id="genero" list="generos"></label>
-            <datalist id="generos"></datalist>
-            <div id="generos-tmdb" class="opcoes"></div>
-            <label>Duração (min) <input id="minutos" type="number" min="1" step="1"></label>
-            <label>Ano de lançamento <input id="lancamento" type="number" min="1880" max="2100" step="1"></label>
-            <label>Plataforma <input id="plataforma" list="plataformas"></label>
-            <datalist id="plataformas"></datalist>
-            <button type="submit">Salvar</button>
-            <button type="reset" class="secundario">Limpar campos</button>
-          </form>
+        <div class="grade-2">
+          <article class="cartao">
+            <h2>Filmes por ano</h2>
+            <div class="grafico"><canvas id="grafico-ano" role="img" aria-label="Quantidade de filmes por ano"></canvas></div>
+          </article>
+          <article class="cartao">
+            <h2>Gêneros mais vistos</h2>
+            <div class="grafico"><canvas id="grafico-genero" role="img" aria-label="Gêneros de filmes mais vistos"></canvas></div>
+          </article>
+        </div>
 
-          <h2>Últimos filmes</h2>
-          <ol id="ultimos"></ol>
-        </section>
+        <article class="cartao">
+          <h2>Séries em andamento</h2>
+          <ul id="series-andamento" class="lista"></ul>
+        </article>
+      </section>
 
-        <section class="bloco">
-          <h2>Registrar série</h2>
-          <form id="form-serie">
-            <label>Série e temporada <input id="serie-titulo" required></label>
-            <div id="candidatos-serie" class="opcoes"></div>
-            <label>Nota (em branco se ainda está vendo) <input id="serie-nota" type="number" min="0" max="10" step="0.05"></label>
-            <label>Início <input id="serie-inicio" type="date" required></label>
-            <label>Fim <input id="serie-fim" type="date"></label>
-            <label>Gênero <input id="serie-genero" list="generos"></label>
-            <div id="generos-tmdb-serie" class="opcoes"></div>
-            <label>Plataforma <input id="serie-plataforma" list="plataformas"></label>
-            <button type="submit">Salvar série</button>
-            <button type="reset" class="secundario">Limpar campos</button>
-          </form>
+      <!-- Aba: Registrar -->
+      <section id="aba-registrar" class="aba" aria-labelledby="t-registrar" hidden>
+        <div class="cabeca-aba">
+          <h1 id="t-registrar" class="titulo-aba">Registrar</h1>
+          <div class="alternador" role="group" aria-label="Tipo de registro">
+            <button type="button" data-registro="filme" aria-pressed="true">Filme</button>
+            <button type="button" data-registro="serie" aria-pressed="false">Série</button>
+          </div>
+        </div>
 
-          <h2>Em andamento</h2>
-          <ul id="series-andamento"></ul>
+        <div id="registro-filme" class="grade-registro">
+          <article class="cartao">
+            <h2>Novo filme</h2>
+            <form id="form-filme" class="formulario">
+              <label>Título <input id="titulo" required maxlength="200" autocomplete="off"></label>
+              <div id="candidatos" class="opcoes"></div>
+              <div id="previa-filme" class="previa" hidden></div>
+              <div class="linha-2">
+                <label>Nota (0 a 10) <input id="nota" type="number" min="0" max="10" step="0.05" required></label>
+                <label>Data em que assistiu <input id="data" type="date" required></label>
+              </div>
+              <label>Gênero <input id="genero" list="generos" maxlength="60"></label>
+              <div id="generos-tmdb" class="opcoes"></div>
+              <div class="linha-2">
+                <label>Duração (min) <input id="minutos" type="number" min="1" step="1"></label>
+                <label>Ano de lançamento <input id="lancamento" type="number" min="1880" max="2100" step="1"></label>
+              </div>
+              <label>Plataforma <input id="plataforma" list="plataformas" maxlength="60"></label>
+              <div class="acoes">
+                <button type="submit">Salvar filme</button>
+                <button type="reset" class="secundario">Limpar campos</button>
+              </div>
+            </form>
+          </article>
+          <aside class="cartao">
+            <h2>Registrados por último</h2>
+            <ol id="ultimos" class="lista"></ol>
+          </aside>
+        </div>
 
-          <h2>Últimas séries</h2>
-          <ol id="ultimas-series"></ol>
-        </section>
-      </div>
-    </section>
+        <div id="registro-serie" class="grade-registro" hidden>
+          <article class="cartao">
+            <h2>Nova série</h2>
+            <form id="form-serie" class="formulario">
+              <label>Série <input id="serie-titulo" required maxlength="200" autocomplete="off"></label>
+              <div id="candidatos-serie" class="opcoes"></div>
+              <div id="previa-serie" class="previa" hidden></div>
+              <div class="linha-2">
+                <div class="campo">
+                  <label for="serie-temporada">Temporada</label>
+                  <select id="serie-temporada-lista" aria-label="Temporada" hidden></select>
+                  <input id="serie-temporada" type="number" min="1" max="999" step="1" placeholder="Ex.: 1">
+                </div>
+                <label>Nota (0 a 10) <input id="serie-nota" type="number" min="0" max="10" step="0.05" aria-describedby="dica-nota-serie"></label>
+              </div>
+              <p id="dica-nota-serie" class="dica">Deixe a nota em branco se ainda está assistindo.</p>
+              <div class="linha-2">
+                <label>Início <input id="serie-inicio" type="date" required></label>
+                <label>Fim <input id="serie-fim" type="date"></label>
+              </div>
+              <label>Gênero <input id="serie-genero" list="generos" maxlength="60"></label>
+              <div id="generos-tmdb-serie" class="opcoes"></div>
+              <label>Plataforma <input id="serie-plataforma" list="plataformas" maxlength="60"></label>
+              <div class="acoes">
+                <button type="submit">Salvar série</button>
+                <button type="reset" class="secundario">Limpar campos</button>
+              </div>
+            </form>
+          </article>
+          <aside class="cartao">
+            <h2>Registradas por último</h2>
+            <ol id="ultimas-series" class="lista"></ol>
+          </aside>
+        </div>
 
-    <p id="aviso" role="status"></p>
+        <datalist id="generos"></datalist>
+        <datalist id="plataformas"></datalist>
+      </section>
+
+      <!-- Aba: Por ano -->
+      <section id="aba-ano" class="aba" aria-labelledby="t-ano" hidden>
+        <div class="cabeca-aba">
+          <h1 id="t-ano" class="titulo-aba">Por ano</h1>
+          <div class="seletor-ano">
+            <button id="ano-anterior" type="button" class="secundario" aria-label="Ano anterior">‹</button>
+            <select id="ano-escolhido" aria-label="Ano"></select>
+            <button id="ano-seguinte" type="button" class="secundario" aria-label="Ano seguinte">›</button>
+          </div>
+        </div>
+
+        <div class="alternador" role="group" aria-label="Tipo de registro">
+          <button type="button" data-ano-tipo="filme" aria-pressed="true">Filmes</button>
+          <button type="button" data-ano-tipo="serie" aria-pressed="false">Séries</button>
+        </div>
+
+        <div class="filtros">
+          <input id="filtro-busca" type="search" placeholder="Buscar título" aria-label="Buscar título" maxlength="100">
+          <select id="filtro-genero" aria-label="Gênero"></select>
+          <select id="filtro-plataforma" aria-label="Plataforma"></select>
+          <select id="filtro-nota" aria-label="Nota mínima">
+            <option value="">Qualquer nota</option>
+            <option value="9">Nota 9 ou mais</option>
+            <option value="8">Nota 8 ou mais</option>
+            <option value="7">Nota 7 ou mais</option>
+            <option value="6">Nota 6 ou mais</option>
+          </select>
+          <select id="filtro-ordem" aria-label="Ordenar por">
+            <option value="data-desc">Mais recentes</option>
+            <option value="data-asc">Mais antigos</option>
+            <option value="nota-desc">Maior nota</option>
+            <option value="nota-asc">Menor nota</option>
+            <option value="titulo">Título (A–Z)</option>
+          </select>
+        </div>
+
+        <article class="cartao">
+          <p id="resumo-ano" class="resumo"></p>
+          <ol id="lista-ano" class="lista lista-ano"></ol>
+        </article>
+      </section>
+
+      <!-- Aba: Perfil -->
+      <section id="aba-perfil" class="aba" aria-labelledby="perfil-nome" hidden>
+        <article class="cartao perfil-cabeca">
+          <div id="perfil-avatar" class="avatar" aria-hidden="true"></div>
+          <div class="perfil-texto">
+            <h1 id="perfil-nome"></h1>
+            <p id="perfil-descricao"></p>
+          </div>
+          <button id="editar-perfil" type="button" class="secundario">Editar perfil</button>
+        </article>
+
+        <form id="form-perfil" class="cartao formulario" hidden>
+          <h2>Editar perfil</h2>
+          <label>Nome <input id="perfil-campo-nome" maxlength="60" autocomplete="nickname"></label>
+          <label>Descrição
+            <textarea id="perfil-campo-descricao" maxlength="400" rows="3" aria-describedby="perfil-contador"></textarea>
+          </label>
+          <p id="perfil-contador" class="dica"></p>
+          <fieldset>
+            <legend>Gêneros favoritos (até 5)</legend>
+            <div id="perfil-campo-generos" class="opcoes"></div>
+          </fieldset>
+          <div class="acoes">
+            <button type="submit">Salvar perfil</button>
+            <button id="cancelar-perfil" type="button" class="secundario">Cancelar</button>
+          </div>
+        </form>
+
+        <div id="perfil-numeros" class="kpis"></div>
+
+        <article class="cartao">
+          <h2>Gêneros favoritos</h2>
+          <div class="generos-perfil">
+            <div>
+              <h3>Escolhidos por mim</h3>
+              <div id="perfil-generos-escolhidos" class="opcoes"></div>
+            </div>
+            <div>
+              <h3>Mais vistos nos filmes</h3>
+              <div id="perfil-generos-automaticos" class="opcoes"></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="cartao" data-vitrine="filme">
+          <div class="cartao-cabeca">
+            <h2>Filmes favoritos</h2>
+            <button type="button" class="secundario" data-gerenciar="filme" aria-expanded="false">Editar</button>
+          </div>
+          <div class="busca-favorito" hidden>
+            <input type="search" placeholder="Buscar filme no TMDB" aria-label="Buscar filme para os favoritos" maxlength="100">
+            <div class="opcoes candidatos-favorito"></div>
+          </div>
+          <ul class="vitrine"></ul>
+        </article>
+
+        <article class="cartao" data-vitrine="serie">
+          <div class="cartao-cabeca">
+            <h2>Séries favoritas</h2>
+            <button type="button" class="secundario" data-gerenciar="serie" aria-expanded="false">Editar</button>
+          </div>
+          <div class="busca-favorito" hidden>
+            <input type="search" placeholder="Buscar série no TMDB" aria-label="Buscar série para os favoritos" maxlength="100">
+            <div class="opcoes candidatos-favorito"></div>
+          </div>
+          <ul class="vitrine"></ul>
+        </article>
+      </section>
+    </div>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+  <footer class="rodape">
+    <p>Dados de filmes e séries: TMDB. Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</p>
+  </footer>
+
+  <p id="aviso" class="aviso" role="status" aria-live="polite"></p>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js" integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous"></script>
   <script src="app.js"></script>
 </body>
 </html>
