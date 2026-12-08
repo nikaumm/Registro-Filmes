@@ -13,9 +13,11 @@ const IMAGEM_TMDB = "https://image.tmdb.org/t/p/";
 const CAMINHO_POSTER = /^\/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/;
 const LIMITE_FAVORITOS = 6;
 const LIMITE_GENEROS = 5;
-const ABAS = ["painel", "registrar", "ano", "perfil"];
+// A primeira aba é a página inicial. O Perfil não fica na barra de abas: abre pelo menu de configurações.
+const ABAS = ["feed", "painel", "registrar", "ano", "perfil"];
 
 let usuarioId = null;
+let emailUsuario = "";
 
 // =====================================================================
 // 2. Utilidades
@@ -174,12 +176,14 @@ function mostrarTelas(logado) {
   elemento("tela-login").hidden = logado;
   elemento("tela-app").hidden = !logado;
   elemento("abas").hidden = !logado;
+  // Sem login, o menu de configurações mostra só o tema.
+  elemento("config-perfil").hidden = !logado;
   elemento("sair").hidden = !logado;
 }
 
 function abaDoEndereco() {
   const nome = location.hash.slice(1);
-  return ABAS.includes(nome) ? nome : "painel";
+  return ABAS.includes(nome) ? nome : ABAS[0];
 }
 
 function abrirAba(nome) {
@@ -188,12 +192,17 @@ function abrirAba(nome) {
     if (link.dataset.aba === nome) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  if (nome === "perfil") elemento("config-perfil").setAttribute("aria-current", "page");
+  else elemento("config-perfil").removeAttribute("aria-current");
+  // Com a aba escondida as fileiras não têm largura: as setas são recalculadas ao voltar.
+  if (nome === "feed") FILEIRAS.forEach(atualizarSetas);
   carregarAba(nome);
 }
 
 async function carregarAba(nome) {
   if (abasCarregadas.has(nome)) return;
   abasCarregadas.add(nome);
+  if (nome === "feed") await carregarFeed();
   if (nome === "painel") await carregarPainel();
   if (nome === "registrar") await Promise.all([carregarUltimos(), carregarUltimasSeries()]);
   if (nome === "ano") await carregarAnos();
@@ -207,11 +216,510 @@ function marcarDesatualizado() {
 }
 
 window.addEventListener("hashchange", () => {
-  if (!elemento("tela-app").hidden) abrirAba(abaDoEndereco());
+  if (elemento("tela-app").hidden) return;
+  abrirMenuConfig(false);
+  if (elemento("detalhe-filme").open) elemento("detalhe-filme").close();
+  abrirAba(abaDoEndereco());
+  // Cada aba começa do topo, e não na altura em que a anterior estava.
+  window.scrollTo(0, 0);
 });
 
 // =====================================================================
-// 5. Painel
+// 5. Feed: notícias e filmes do momento (Edge Function "feed")
+// =====================================================================
+const NOTICIAS_POR_VEZ = 8;
+const FILEIRAS = ["em_cartaz", "recentes", "em_breve"];
+// Mesmos domínios do img-src da Content Security Policy (index.html) e da Edge Function.
+const HOSTS_IMAGEM_NOTICIA = new Set(["s2-g1.glbimg.com", "cinemacomrapadura.com.br", "variety.com", "deadline.com"]);
+
+const estadoFeed = {
+  filmes: null,
+  noticias: null,
+  idioma: "todas",
+  ordem: "relevancia",
+  mostrando: NOTICIAS_POR_VEZ,
+  // tmdb_id → registro mais recente do filme na minha lista
+  registrados: new Map(),
+};
+
+const formatoDataCurta = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short", timeZone: "UTC" });
+const formatoNotaTmdb = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const formatoRelativo = new Intl.RelativeTimeFormat("pt-BR", { numeric: "auto" });
+
+// "2026-12-18" → "18 de dez."
+function formatarDataCurta(iso) {
+  return iso ? formatoDataCurta.format(new Date(`${iso}T00:00:00Z`)) : "";
+}
+
+// Data de uma notícia → "há 3 horas", "ontem", "há 4 dias"
+function tempoRelativo(iso) {
+  // Nunca no futuro (o relógio do aparelho pode estar adiantado ou atrasado).
+  const minutos = Math.min(0, Math.round((Date.parse(iso) - Date.now()) / 60000));
+  if (Math.abs(minutos) < 1) return "agora";
+  if (Math.abs(minutos) < 60) return formatoRelativo.format(minutos, "minute");
+  const horas = Math.round(minutos / 60);
+  if (Math.abs(horas) < 24) return formatoRelativo.format(horas, "hour");
+  return formatoRelativo.format(Math.round(horas / 24), "day");
+}
+
+function formatarDuracao(minutos) {
+  if (!minutos) return null;
+  const horas = Math.floor(minutos / 60);
+  const resto = minutos % 60;
+  if (horas === 0) return `${resto} min`;
+  return resto ? `${horas} h ${resto} min` : `${horas} h`;
+}
+
+function formatarClassificacao(valor) {
+  if (!valor) return null;
+  return valor === "L" ? "Livre" : `${valor} anos`;
+}
+
+// Links externos: só https, sempre em nova aba e sem repassar de onde veio o clique.
+function criarLinkExterno(texto, url, classe = "") {
+  const link = criar("a", classe, texto);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function urlHttps(valor, hosts) {
+  try {
+    const url = new URL(valor);
+    if (url.protocol !== "https:") return null;
+    if (hosts && !hosts.has(url.hostname)) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+async function chamarFeed(secao) {
+  const { data, error } = await banco.functions.invoke("feed", { body: { secao } });
+  if (error) throw error;
+  return data;
+}
+
+// Explica a falha dentro da própria seção, com um botão para tentar de novo.
+function mostrarFalhaFeed(lista, error, tentarDeNovo) {
+  if (ehFalhaDeConexao(error)) mostrarPausado();
+  const naoPublicada = error?.context?.status === 404;
+  const item = criar("li", "falha-feed");
+  item.append(
+    criar("p", "", naoPublicada
+      ? "A função “feed” ainda não foi publicada no Supabase. Veja o passo a passo no README."
+      : "Não consegui carregar esta parte agora."),
+    criarBotao("Tentar de novo", tentarDeNovo)
+  );
+  lista.replaceChildren(item);
+  lista.removeAttribute("aria-busy");
+}
+
+async function carregarFeed() {
+  await Promise.all([
+    estadoFeed.noticias ? mostrarNoticias() : carregarNoticias(),
+    estadoFeed.filmes ? atualizarRegistrados().then(mostrarFileiras) : carregarFilmesDoFeed(),
+  ]);
+}
+
+// ---------- Notícias ----------
+async function carregarNoticias() {
+  const lista = elemento("lista-noticias");
+  lista.setAttribute("aria-busy", "true");
+  lista.replaceChildren(...Array.from({ length: 4 }, () => {
+    const item = criar("li", "noticia esqueleto");
+    item.append(criar("span", "linha curta"), criar("span", "linha"), criar("span", "linha media"));
+    return item;
+  }));
+  elemento("mais-noticias").hidden = true;
+  elemento("fontes-noticias").textContent = "";
+
+  try {
+    estadoFeed.noticias = await chamarFeed("noticias");
+  } catch (error) {
+    mostrarFalhaFeed(lista, error, carregarNoticias);
+    return;
+  }
+  lista.removeAttribute("aria-busy");
+  mostrarNoticias();
+}
+
+function noticiasFiltradas() {
+  const { idioma, ordem } = estadoFeed;
+  const lista = estadoFeed.noticias.noticias.filter((n) => idioma === "todas" || n.idioma === idioma);
+  return ordem === "data"
+    ? lista.sort((a, b) => b.data.localeCompare(a.data))
+    : lista.sort((a, b) => b.relevancia - a.relevancia);
+}
+
+function criarNoticia(noticia) {
+  const item = criar("li", "noticia");
+  const link = urlHttps(noticia.link);
+  if (!link) return null;
+
+  const cartao = criarLinkExterno("", link, "noticia-link");
+  const texto = criar("div", "noticia-texto");
+
+  const meta = criar("p", "noticia-meta");
+  meta.append(criar("strong", "", noticia.fonte));
+  const quando = criar("time", "", tempoRelativo(noticia.data));
+  quando.dateTime = noticia.data;
+  quando.title = new Date(noticia.data).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  meta.append(" · ", quando);
+  if (noticia.idioma === "en") {
+    const idioma = criar("span", "selo-idioma", "EN");
+    idioma.title = "Notícia em inglês";
+    meta.append(idioma);
+  }
+
+  texto.append(meta, criar("p", "noticia-titulo", noticia.titulo));
+  if (noticia.resumo) texto.append(criar("p", "noticia-resumo", noticia.resumo));
+  if (noticia.sobre?.length) {
+    const sobre = criar("p", "noticia-sobre");
+    sobre.append(...noticia.sobre.map((nome) => criar("span", "chip", nome)));
+    texto.append(sobre);
+  }
+  cartao.append(texto);
+
+  const imagem = urlHttps(noticia.imagem ?? "", HOSTS_IMAGEM_NOTICIA);
+  if (imagem) {
+    const foto = criar("img", "noticia-imagem");
+    foto.src = imagem;
+    foto.alt = "";
+    foto.loading = "lazy";
+    foto.decoding = "async";
+    foto.referrerPolicy = "no-referrer";
+    // Se a imagem não carregar, a notícia fica só com o texto.
+    foto.addEventListener("error", () => foto.remove());
+    cartao.append(foto);
+  }
+
+  item.append(cartao);
+  return item;
+}
+
+function mostrarNoticias() {
+  if (!estadoFeed.noticias) return;
+  const lista = elemento("lista-noticias");
+  const noticias = noticiasFiltradas();
+  const visiveis = noticias.slice(0, estadoFeed.mostrando).map(criarNoticia).filter(Boolean);
+
+  lista.replaceChildren(...(visiveis.length
+    ? visiveis
+    : [criar("li", "vazio", "Nenhuma notícia nos últimos dias.")]));
+
+  const restantes = noticias.length - estadoFeed.mostrando;
+  const mais = elemento("mais-noticias");
+  mais.hidden = restantes <= 0;
+  mais.textContent = `Mostrar mais notícias (${restantes})`;
+
+  const falharam = estadoFeed.noticias.fontes.filter((f) => !f.ok).map((f) => f.nome);
+  elemento("fontes-noticias").textContent = falharam.length
+    ? `Não consegui ler agora: ${falharam.join(", ")}.`
+    : "";
+}
+
+for (const botao of document.querySelectorAll("[data-idioma]")) {
+  botao.addEventListener("click", () => {
+    estadoFeed.idioma = botao.dataset.idioma;
+    estadoFeed.mostrando = NOTICIAS_POR_VEZ;
+    for (const outro of document.querySelectorAll("[data-idioma]")) {
+      outro.setAttribute("aria-pressed", String(outro === botao));
+    }
+    mostrarNoticias();
+  });
+}
+
+elemento("ordem-noticias").addEventListener("change", (evento) => {
+  estadoFeed.ordem = evento.target.value;
+  estadoFeed.mostrando = NOTICIAS_POR_VEZ;
+  mostrarNoticias();
+});
+
+elemento("mais-noticias").addEventListener("click", () => {
+  const primeiraNova = estadoFeed.mostrando;
+  estadoFeed.mostrando += NOTICIAS_POR_VEZ;
+  mostrarNoticias();
+  // Leva o foco para a primeira notícia nova, para quem navega pelo teclado não voltar ao topo.
+  elemento("lista-noticias").children[primeiraNova]?.querySelector("a")?.focus({ preventScroll: true });
+});
+
+// ---------- Filmes: em cartaz, recentes e em breve ----------
+function fileira(chave) {
+  return document.querySelector(`[data-fileira="${chave}"]`);
+}
+
+async function carregarFilmesDoFeed() {
+  for (const chave of FILEIRAS) {
+    const lista = fileira(chave).querySelector(".fileira");
+    lista.setAttribute("aria-busy", "true");
+    lista.replaceChildren(...Array.from({ length: 8 }, () => {
+      const item = criar("li", "filme-card esqueleto");
+      item.append(criar("span", "poster"), criar("span", "linha"), criar("span", "linha curta"));
+      return item;
+    }));
+    atualizarSetas(chave);
+  }
+
+  try {
+    estadoFeed.filmes = await chamarFeed("filmes");
+  } catch (error) {
+    for (const chave of FILEIRAS) {
+      mostrarFalhaFeed(fileira(chave).querySelector(".fileira"), error, carregarFilmesDoFeed);
+      atualizarSetas(chave);
+    }
+    return;
+  }
+
+  await atualizarRegistrados();
+  mostrarFileiras();
+}
+
+// Marca os filmes do feed que já estão na minha lista.
+async function atualizarRegistrados() {
+  const ids = FILEIRAS.flatMap((chave) => (estadoFeed.filmes?.[chave] ?? []).map((f) => f.id));
+  if (ids.length === 0) return;
+
+  const { data, error } = await banco
+    .from("filmes")
+    .select("tmdb_id, nota, data_assistido")
+    .in("tmdb_id", [...new Set(ids)])
+    .order("data_assistido", { ascending: false, nullsFirst: false });
+
+  // As marcações são um extra: se a consulta falhar, o feed aparece sem elas.
+  if (error) return;
+  estadoFeed.registrados = new Map();
+  for (const registro of data) {
+    if (!estadoFeed.registrados.has(registro.tmdb_id)) estadoFeed.registrados.set(registro.tmdb_id, registro);
+  }
+}
+
+// Linha embaixo do título. Para leitores de tela, a estrela vira "nota … no TMDB".
+function infoDoCartao(filme, chave, acessivel = false) {
+  if (chave === "em_breve") return filme.estreia ? `Estreia ${formatarDataCurta(filme.estreia)}` : "Em breve";
+  const nota = filme.nota_tmdb ? formatoNotaTmdb.format(filme.nota_tmdb) : null;
+  return [nota && (acessivel ? `nota ${nota} no TMDB` : `★ ${nota}`), filme.generos[0]]
+    .filter(Boolean).join(acessivel ? ", " : " · ") || (filme.ano ? String(filme.ano) : "");
+}
+
+function criarCartaoFilme(filme, posicao, chave) {
+  const item = criar("li", "filme-card");
+  const botao = criarBotao("", () => abrirDetalhe(filme, chave), "filme-botao");
+  const info = infoDoCartao(filme, chave);
+  const registro = estadoFeed.registrados.get(filme.id);
+
+  const capa = criar("span", "filme-capa");
+  const poster = criarPoster(filme.poster, filme.titulo, "w342");
+  poster.alt = "";
+  capa.append(poster, criar("span", "posicao", String(posicao)));
+  if (registro) capa.append(criar("span", "selo-visto", registro.nota !== null ? `Visto · ${formatarNumero(registro.nota)}` : "Visto"));
+
+  // Nos lançamentos recentes, o logo do primeiro streaming onde o filme está.
+  const streaming = chave === "recentes" ? filme.onde_assistir?.assinatura?.[0] : null;
+  const logo = streaming && urlPoster(streaming.logo, "w92");
+  if (logo) {
+    const imagem = criar("img", "logo-streaming");
+    imagem.src = logo;
+    imagem.alt = "";
+    imagem.title = streaming.nome;
+    imagem.loading = "lazy";
+    imagem.referrerPolicy = "no-referrer";
+    capa.append(imagem);
+  }
+
+  botao.append(capa, criar("span", "filme-titulo", filme.titulo), criar("span", "filme-info", info));
+  botao.setAttribute("aria-label", [
+    `${posicao}º`, filme.titulo, infoDoCartao(filme, chave, true),
+    streaming ? `no ${streaming.nome}` : null,
+    registro ? "você já viu" : null,
+  ].filter(Boolean).join(", "));
+
+  item.append(botao);
+  return item;
+}
+
+const VAZIO_FILEIRA = {
+  em_cartaz: "Nenhum filme em cartaz encontrado.",
+  recentes: "Nenhum lançamento recente encontrado.",
+  em_breve: "Nenhuma estreia prevista encontrada.",
+};
+
+function mostrarFileiras() {
+  for (const chave of FILEIRAS) {
+    const lista = fileira(chave).querySelector(".fileira");
+    const filmes = estadoFeed.filmes?.[chave] ?? [];
+    lista.removeAttribute("aria-busy");
+    lista.replaceChildren(...(filmes.length
+      ? filmes.map((filme, i) => criarCartaoFilme(filme, i + 1, chave))
+      : [criar("li", "vazio", VAZIO_FILEIRA[chave])]));
+    atualizarSetas(chave);
+  }
+}
+
+// Setas para rolar as fileiras com o mouse (no celular, basta arrastar).
+function atualizarSetas(chave) {
+  const secao = fileira(chave);
+  const lista = secao.querySelector(".fileira");
+  const fim = lista.scrollWidth - lista.clientWidth - 1;
+  secao.querySelector('[data-rolar="-1"]').disabled = lista.scrollLeft <= 0;
+  secao.querySelector('[data-rolar="1"]').disabled = lista.scrollLeft >= fim;
+}
+
+const reduzirMovimento = matchMedia("(prefers-reduced-motion: reduce)");
+
+for (const chave of FILEIRAS) {
+  const secao = fileira(chave);
+  const lista = secao.querySelector(".fileira");
+  for (const seta of secao.querySelectorAll("[data-rolar]")) {
+    seta.addEventListener("click", () => {
+      lista.scrollBy({
+        left: Number(seta.dataset.rolar) * lista.clientWidth * 0.85,
+        behavior: reduzirMovimento.matches ? "auto" : "smooth",
+      });
+    });
+  }
+  lista.addEventListener("scroll", () => atualizarSetas(chave), { passive: true });
+}
+
+window.addEventListener("resize", () => {
+  if (!elemento("aba-feed").hidden) FILEIRAS.forEach(atualizarSetas);
+});
+
+// ---------- Detalhes de um filme ----------
+function situacaoDoFilme(filme, chave) {
+  if (chave === "em_cartaz") {
+    if (!filme.estreia) return "Em cartaz nos cinemas";
+    // A lista "em cartaz" inclui pré-estreias, com a estreia oficial ainda por vir.
+    return filme.estreia > hoje()
+      ? `Pré-estreia · estreia em ${formatarData(filme.estreia)}`
+      : `Em cartaz desde ${formatarData(filme.estreia)}`;
+  }
+  if (chave === "recentes") return filme.estreia ? `Estreou nos cinemas em ${formatarData(filme.estreia)}` : "Lançamento recente";
+  return filme.estreia ? `Estreia nos cinemas em ${formatarData(filme.estreia)}` : "Estreia em breve";
+}
+
+function criarListaProvedores(titulo, provedores) {
+  const grupo = criar("div", "provedores");
+  grupo.append(criar("span", "config-rotulo", titulo));
+  const lista = criar("ul", "lista-provedores");
+  for (const provedor of provedores) {
+    const item = criar("li");
+    const logo = urlPoster(provedor.logo, "w92");
+    if (logo) {
+      const imagem = criar("img");
+      imagem.src = logo;
+      imagem.alt = "";
+      imagem.loading = "lazy";
+      imagem.referrerPolicy = "no-referrer";
+      item.append(imagem);
+    }
+    item.append(criar("span", "", provedor.nome));
+    lista.append(item);
+  }
+  grupo.append(lista);
+  return grupo;
+}
+
+function abrirDetalhe(filme, chave) {
+  const dialogo = elemento("detalhe-filme");
+
+  const fundo = dialogo.querySelector(".detalhe-fundo");
+  const urlFundo = urlPoster(filme.fundo, "w780");
+  fundo.replaceChildren();
+  fundo.hidden = !urlFundo;
+  if (urlFundo) {
+    const imagem = criar("img");
+    imagem.src = urlFundo;
+    imagem.alt = "";
+    imagem.referrerPolicy = "no-referrer";
+    fundo.append(imagem);
+  }
+  dialogo.querySelector(".detalhe-capa").replaceChildren(criarPoster(filme.poster, filme.titulo, "w342"));
+
+  elemento("detalhe-situacao").textContent = situacaoDoFilme(filme, chave);
+  elemento("detalhe-titulo").textContent = filme.titulo;
+  elemento("detalhe-original").textContent = filme.titulo_original ? `Título original: ${filme.titulo_original}` : "";
+  elemento("detalhe-original").hidden = !filme.titulo_original;
+
+  const meta = [
+    filme.nota_tmdb ? `★ ${formatoNotaTmdb.format(filme.nota_tmdb)} no TMDB` : null,
+    filme.ano ? String(filme.ano) : null,
+    formatarDuracao(filme.minutos),
+    filme.generos.join(", ") || null,
+    formatarClassificacao(filme.classificacao),
+  ].filter(Boolean);
+  elemento("detalhe-meta").textContent = meta.join(" · ");
+
+  const registro = estadoFeed.registrados.get(filme.id);
+  const textoRegistro = elemento("detalhe-registro");
+  textoRegistro.hidden = !registro;
+  if (registro) {
+    textoRegistro.textContent = [
+      "Você já viu",
+      registro.data_assistido ? `em ${formatarData(registro.data_assistido)}` : null,
+      registro.nota !== null ? `e deu nota ${formatarNumero(registro.nota)}` : null,
+    ].filter(Boolean).join(" ") + ".";
+  }
+
+  elemento("detalhe-sinopse").textContent = filme.sinopse ?? "Sinopse ainda não disponível em português.";
+  elemento("detalhe-sinopse").classList.toggle("sutil", !filme.sinopse);
+
+  // Onde assistir (só nos lançamentos que já saíram dos cinemas)
+  const onde = elemento("detalhe-onde");
+  const provedores = chave === "recentes" ? filme.onde_assistir : null;
+  onde.replaceChildren();
+  onde.hidden = !provedores;
+  if (provedores) {
+    if (provedores.assinatura.length) onde.append(criarListaProvedores("No streaming", provedores.assinatura));
+    if (provedores.aluguel_ou_compra.length) onde.append(criarListaProvedores("Para alugar ou comprar", provedores.aluguel_ou_compra));
+    onde.append(criar("p", "dica", "Dados de onde assistir: JustWatch."));
+  }
+
+  // Ações
+  const acoes = [];
+  if (chave === "em_cartaz") {
+    const busca = encodeURIComponent(`${filme.titulo} sessões cinema`);
+    acoes.push(criarLinkExterno("Ver sessões perto de mim", `https://www.google.com/search?q=${busca}`, "botao-link"));
+  }
+  if (chave === "recentes") {
+    acoes.push(criarLinkExterno("Onde assistir", `https://www.themoviedb.org/movie/${filme.id}/watch?locale=BR`, "botao-link"));
+  }
+  if (chave !== "em_breve") {
+    acoes.push(criarBotao(registro ? "Registrar de novo" : "Registrar este filme", () => registrarDoFeed(filme)));
+  }
+  acoes.push(criarLinkExterno("Ver no TMDB", `https://www.themoviedb.org/movie/${filme.id}?language=pt-BR`, "botao-link secundario"));
+  elemento("detalhe-acoes").replaceChildren(...acoes);
+
+  dialogo.showModal();
+  dialogo.scrollTop = 0;
+  elemento("fechar-detalhe").focus();
+}
+
+// Leva o filme para a aba Registrar, já com os dados do TMDB preenchidos.
+async function registrarDoFeed(filme) {
+  elemento("detalhe-filme").close();
+  location.hash = "#registrar";
+  document.querySelector('[data-registro="filme"]').click();
+  elemento("form-filme").reset();
+  elemento("titulo").value = filme.titulo;
+  await escolherFilme(filme.id);
+  elemento("nota").focus();
+}
+
+elemento("fechar-detalhe").addEventListener("click", () => elemento("detalhe-filme").close());
+
+// Clicar fora da caixa (no fundo escurecido) fecha os detalhes. O clique precisa começar
+// fora também: selecionar o texto da sinopse e soltar o mouse fora não fecha.
+let inicioDoClique = null;
+elemento("detalhe-filme").addEventListener("pointerdown", (evento) => { inicioDoClique = evento.target; });
+elemento("detalhe-filme").addEventListener("click", (evento) => {
+  const dialogo = evento.currentTarget;
+  if (evento.target === dialogo && inicioDoClique === dialogo) dialogo.close();
+});
+
+// =====================================================================
+// 6. Painel
 // =====================================================================
 const graficos = {};
 const dadosGraficos = {};
@@ -410,7 +918,7 @@ async function concluirSerie(serie, notaTexto, fim) {
 }
 
 // =====================================================================
-// 6. Registrar: listas dos últimos registros
+// 7. Registrar: listas dos últimos registros
 // =====================================================================
 function criarLinhaRegistro(titulo, detalhe, nota, data = "") {
   const item = criar("li", "linha-registro");
@@ -494,7 +1002,7 @@ for (const botao of document.querySelectorAll("[data-registro]")) {
 }
 
 // =====================================================================
-// 7. Registrar filme (com busca no TMDB)
+// 8. Registrar filme (com busca no TMDB)
 // =====================================================================
 let dadosTmdb = {};
 let posterFilme = null;
@@ -636,7 +1144,7 @@ elemento("form-filme").addEventListener("submit", async (evento) => {
 });
 
 // =====================================================================
-// 8. Registrar série (com busca no TMDB e escolha da temporada)
+// 9. Registrar série (com busca no TMDB e escolha da temporada)
 // =====================================================================
 let dadosTmdbSerie = {};
 let posterSerie = null;
@@ -820,7 +1328,7 @@ elemento("form-serie").addEventListener("submit", async (evento) => {
 });
 
 // =====================================================================
-// 9. Por ano (lista com filtros)
+// 10. Por ano (lista com filtros)
 // =====================================================================
 const estadoAno = { tipo: "filme", ano: null, anos: { filme: [], serie: [] }, registros: [], consulta: 0 };
 
@@ -1014,7 +1522,7 @@ for (const id of ["filtro-genero", "filtro-plataforma", "filtro-nota", "filtro-o
 elemento("filtro-busca").addEventListener("input", mostrarListaAno);
 
 // =====================================================================
-// 10. Perfil
+// 11. Perfil
 // =====================================================================
 const estadoPerfil = { nome: "", descricao: "", generos: [], todosGeneros: [], favoritos: [] };
 
@@ -1060,9 +1568,10 @@ async function carregarPerfil() {
 function mostrarCabecaPerfil() {
   const nome = estadoPerfil.nome || "Meu perfil";
   elemento("perfil-nome").textContent = nome;
-  elemento("perfil-avatar").textContent = (estadoPerfil.nome.trim()[0] ?? "?").toLocaleUpperCase("pt-BR");
+  elemento("perfil-avatar").textContent = inicialDoNome(estadoPerfil.nome);
   const descricao = elemento("perfil-descricao");
   descricao.textContent = estadoPerfil.descricao || "Sem descrição. Use “Editar perfil” para escrever uma.";
+  mostrarContaNoMenu();
 }
 
 function mostrarChips(id, valores, textoVazio) {
@@ -1282,7 +1791,7 @@ for (const tipo of ["filme", "serie"]) {
 }
 
 // =====================================================================
-// 11. Login e saída
+// 12. Login e saída
 // =====================================================================
 function definirSenhaVisivel(visivel) {
   elemento("senha").type = visivel ? "text" : "password";
@@ -1296,7 +1805,9 @@ elemento("ver-senha").addEventListener("click", () => {
 
 function entrarNoApp(usuario) {
   usuarioId = usuario.id;
+  emailUsuario = usuario.email ?? "";
   mostrarTelas(true);
+  carregarNomeDoMenu();
   preencherSugestoes("genero", "generos");
   preencherSugestoes("plataforma", "plataformas");
   abrirAba(abaDoEndereco());
@@ -1337,25 +1848,96 @@ banco.auth.onAuthStateChange((evento) => {
 });
 
 // =====================================================================
-// 12. Tema claro e escuro
+// 13. Menu de configurações (perfil, tema e saída)
 // =====================================================================
-function aplicarTema(tema) {
-  document.documentElement.dataset.tema = tema;
-  elemento("trocar-tema").textContent = tema === "escuro" ? "Modo claro" : "Modo escuro";
-  redesenharGraficos();
+const botaoConfig = elemento("abrir-config");
+const menuConfig = elemento("menu-config");
+
+function abrirMenuConfig(abrir) {
+  menuConfig.hidden = !abrir;
+  botaoConfig.setAttribute("aria-expanded", String(abrir));
 }
 
-elemento("trocar-tema").addEventListener("click", () => {
-  const novoTema = document.documentElement.dataset.tema === "escuro" ? "claro" : "escuro";
-  localStorage.setItem("tema", novoTema);
-  aplicarTema(novoTema);
+botaoConfig.addEventListener("click", () => abrirMenuConfig(menuConfig.hidden));
+
+// Fecha ao clicar fora, ao apertar Esc ou quando o foco do teclado sai do menu.
+document.addEventListener("click", (evento) => {
+  if (!menuConfig.hidden && !menuConfig.contains(evento.target) && !botaoConfig.contains(evento.target)) {
+    abrirMenuConfig(false);
+  }
+});
+
+document.addEventListener("keydown", (evento) => {
+  if (evento.key === "Escape" && !menuConfig.hidden) {
+    abrirMenuConfig(false);
+    botaoConfig.focus();
+  }
+});
+
+menuConfig.addEventListener("focusout", (evento) => {
+  const destino = evento.relatedTarget;
+  if (destino && !menuConfig.contains(destino) && destino !== botaoConfig) abrirMenuConfig(false);
+});
+
+// Fecha também quando o Perfil já está aberto (aí o endereço não muda e o hashchange não acontece).
+elemento("config-perfil").addEventListener("click", () => abrirMenuConfig(false));
+
+function inicialDoNome(nome) {
+  return (nome.trim()[0] ?? "?").toLocaleUpperCase("pt-BR");
+}
+
+function mostrarContaNoMenu() {
+  elemento("config-nome").textContent = estadoPerfil.nome || "Meu perfil";
+  elemento("config-avatar").textContent = inicialDoNome(estadoPerfil.nome || emailUsuario);
+  elemento("config-email").textContent = emailUsuario;
+}
+
+// Só o nome, para o menu: o perfil completo carrega quando a aba Perfil é aberta.
+async function carregarNomeDoMenu() {
+  const { data, error } = await banco.from("perfil").select("nome").maybeSingle();
+  if (!error && data?.nome && !estadoPerfil.nome) estadoPerfil.nome = data.nome;
+  mostrarContaNoMenu();
+}
+
+// Tema: "claro", "escuro" ou "sistema" (segue o aparelho). O tema.js aplica a mesma regra
+// antes de a página aparecer; aqui ela é aplicada de novo quando algo muda.
+const temaEscuroNoAparelho = matchMedia("(prefers-color-scheme: dark)");
+
+function preferenciaTema() {
+  const salvo = localStorage.getItem("tema");
+  return salvo === "claro" || salvo === "escuro" ? salvo : "sistema";
+}
+
+function aplicarTema() {
+  const preferencia = preferenciaTema();
+  const tema = preferencia === "sistema" ? (temaEscuroNoAparelho.matches ? "escuro" : "claro") : preferencia;
+  const mudou = document.documentElement.dataset.tema !== tema;
+  document.documentElement.dataset.tema = tema;
+  for (const botao of document.querySelectorAll("[data-escolha-tema]")) {
+    botao.setAttribute("aria-pressed", String(botao.dataset.escolhaTema === preferencia));
+  }
+  if (mudou) redesenharGraficos();
+}
+
+for (const botao of document.querySelectorAll("[data-escolha-tema]")) {
+  botao.addEventListener("click", () => {
+    if (botao.dataset.escolhaTema === "sistema") localStorage.removeItem("tema");
+    else localStorage.setItem("tema", botao.dataset.escolhaTema);
+    aplicarTema();
+  });
+}
+
+temaEscuroNoAparelho.addEventListener("change", aplicarTema);
+// Trocou o tema em outra aba do navegador: acompanha aqui também.
+window.addEventListener("storage", (evento) => {
+  if (evento.key === "tema" || evento.key === null) aplicarTema();
 });
 
 // =====================================================================
-// 13. Início: verifica se já existe uma sessão aberta
+// 14. Início: verifica se já existe uma sessão aberta
 // =====================================================================
 async function iniciar() {
-  aplicarTema(document.documentElement.dataset.tema);
+  aplicarTema();
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   elemento("data").value = hoje();
   elemento("serie-inicio").value = hoje();

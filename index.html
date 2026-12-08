@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' https://image.tmdb.org data:; connect-src https://omdjovzztlopcwemmklf.supabase.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' https://image.tmdb.org https://s2-g1.glbimg.com https://cinemacomrapadura.com.br https://variety.com https://deadline.com data:; connect-src https://omdjovzztlopcwemmklf.supabase.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Registro de Filmes</title>
   <script src="tema.js"></script>
@@ -14,14 +14,41 @@
     <div class="topo-interno">
       <span class="marca">Registro de Filmes</span>
       <nav id="abas" class="abas" aria-label="Seções" hidden>
+        <a href="#feed" data-aba="feed">Feed</a>
         <a href="#painel" data-aba="painel">Painel</a>
         <a href="#registrar" data-aba="registrar">Registrar</a>
         <a href="#ano" data-aba="ano">Por ano</a>
-        <a href="#perfil" data-aba="perfil">Perfil</a>
       </nav>
       <div class="topo-acoes">
-        <button id="trocar-tema" type="button" class="discreto">Modo escuro</button>
-        <button id="sair" type="button" class="discreto" hidden>Sair</button>
+        <button id="abrir-config" type="button" class="botao-icone" aria-label="Configurações"
+                aria-expanded="false" aria-controls="menu-config">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+
+        <div id="menu-config" class="menu-config" hidden>
+          <a id="config-perfil" href="#perfil" class="config-conta" hidden>
+            <span id="config-avatar" class="avatar avatar-pequeno" aria-hidden="true"></span>
+            <span class="config-conta-texto">
+              <strong id="config-nome">Meu perfil</strong>
+              <small id="config-email"></small>
+            </span>
+            <span class="config-ir">Ver perfil</span>
+          </a>
+          <div class="config-grupo">
+            <span id="rotulo-tema" class="config-rotulo">Tema</span>
+            <div class="alternador alternador-largo" role="group" aria-labelledby="rotulo-tema">
+              <button type="button" data-escolha-tema="claro" aria-pressed="false">Claro</button>
+              <button type="button" data-escolha-tema="escuro" aria-pressed="false">Escuro</button>
+              <button type="button" data-escolha-tema="sistema" aria-pressed="false">Automático</button>
+            </div>
+            <p class="dica">Automático segue o tema do seu aparelho.</p>
+          </div>
+          <button id="sair" type="button" class="config-sair" hidden>Sair</button>
+        </div>
       </div>
     </div>
   </header>
@@ -50,8 +77,80 @@
     </section>
 
     <div id="tela-app" hidden>
+      <!-- Aba: Feed -->
+      <section id="aba-feed" class="aba" aria-labelledby="t-feed">
+        <div class="cabeca-aba">
+          <h1 id="t-feed" class="titulo-aba">Feed</h1>
+          <p class="sutil">Notícias e filmes do momento, dos mais relevantes para os menos</p>
+        </div>
+
+        <section class="cartao" aria-labelledby="t-noticias">
+          <div class="cartao-cabeca">
+            <h2 id="t-noticias">Notícias</h2>
+            <div class="controles-noticias">
+              <div class="alternador" role="group" aria-label="Idioma das notícias">
+                <button type="button" data-idioma="todas" aria-pressed="true">Todas</button>
+                <button type="button" data-idioma="pt" aria-pressed="false">Português</button>
+                <button type="button" data-idioma="en" aria-pressed="false">Inglês</button>
+              </div>
+              <select id="ordem-noticias" aria-label="Ordenar notícias">
+                <option value="relevancia">Mais relevantes</option>
+                <option value="data">Mais recentes</option>
+              </select>
+            </div>
+          </div>
+          <ul id="lista-noticias" class="noticias"></ul>
+          <div class="rodape-secao">
+            <button id="mais-noticias" type="button" class="secundario" hidden>Mostrar mais notícias</button>
+            <p id="fontes-noticias" class="dica"></p>
+          </div>
+        </section>
+
+        <section class="cartao" data-fileira="em_cartaz" aria-labelledby="t-cartaz">
+          <div class="cartao-cabeca">
+            <div>
+              <h2 id="t-cartaz">Em cartaz nos cinemas</h2>
+              <p class="sutil">Em exibição no Brasil. Abra um filme para ver as sessões perto de você.</p>
+            </div>
+            <div class="setas">
+              <button type="button" class="secundario" data-rolar="-1" aria-label="Voltar a lista de filmes em cartaz">‹</button>
+              <button type="button" class="secundario" data-rolar="1" aria-label="Avançar a lista de filmes em cartaz">›</button>
+            </div>
+          </div>
+          <ol class="fileira"></ol>
+        </section>
+
+        <section class="cartao" data-fileira="recentes" aria-labelledby="t-recentes">
+          <div class="cartao-cabeca">
+            <div>
+              <h2 id="t-recentes">Lançamentos recentes</h2>
+              <p class="sutil">Estrearam nos últimos meses e já saíram dos cinemas</p>
+            </div>
+            <div class="setas">
+              <button type="button" class="secundario" data-rolar="-1" aria-label="Voltar a lista de lançamentos recentes">‹</button>
+              <button type="button" class="secundario" data-rolar="1" aria-label="Avançar a lista de lançamentos recentes">›</button>
+            </div>
+          </div>
+          <ol class="fileira"></ol>
+        </section>
+
+        <section class="cartao" data-fileira="em_breve" aria-labelledby="t-em-breve">
+          <div class="cartao-cabeca">
+            <div>
+              <h2 id="t-em-breve">Em breve nos cinemas</h2>
+              <p class="sutil">Estreias dos próximos meses no Brasil</p>
+            </div>
+            <div class="setas">
+              <button type="button" class="secundario" data-rolar="-1" aria-label="Voltar a lista de estreias">‹</button>
+              <button type="button" class="secundario" data-rolar="1" aria-label="Avançar a lista de estreias">›</button>
+            </div>
+          </div>
+          <ol class="fileira"></ol>
+        </section>
+      </section>
+
       <!-- Aba: Painel -->
-      <section id="aba-painel" class="aba" aria-labelledby="t-painel">
+      <section id="aba-painel" class="aba" aria-labelledby="t-painel" hidden>
         <h1 id="t-painel" class="titulo-aba">Painel</h1>
         <div id="kpis" class="kpis"></div>
 
@@ -270,10 +369,30 @@
         </article>
       </section>
     </div>
+
+    <!-- Detalhes de um filme do Feed -->
+    <dialog id="detalhe-filme" class="detalhe" aria-labelledby="detalhe-titulo">
+      <div class="detalhe-fundo"></div>
+      <div class="detalhe-corpo">
+        <div class="detalhe-capa"></div>
+        <div class="detalhe-texto">
+          <p id="detalhe-situacao" class="detalhe-situacao"></p>
+          <h2 id="detalhe-titulo"></h2>
+          <p id="detalhe-original" class="sutil"></p>
+          <p id="detalhe-meta" class="detalhe-meta"></p>
+          <p id="detalhe-registro" class="detalhe-registro" hidden></p>
+          <p id="detalhe-sinopse" class="detalhe-sinopse"></p>
+          <div id="detalhe-onde" class="detalhe-onde" hidden></div>
+          <div id="detalhe-acoes" class="acoes"></div>
+        </div>
+      </div>
+      <button id="fechar-detalhe" type="button" class="botao-icone fechar" aria-label="Fechar">✕</button>
+    </dialog>
   </main>
 
   <footer class="rodape">
     <p>Dados de filmes e séries: TMDB. Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</p>
+    <p>Onde assistir: JustWatch. Notícias: g1, CinePOP, Cinema com Rapadura, Variety, Deadline e The Hollywood Reporter, com link para o texto original.</p>
   </footer>
 
   <p id="aviso" class="aviso" role="status" aria-live="polite"></p>
