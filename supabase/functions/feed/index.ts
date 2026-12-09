@@ -11,9 +11,14 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // Corpo { secao: "noticias" } devolve as notícias de cinema dos últimos dias, lidas do RSS
 // de seis sites, cada uma com uma nota de relevância (ver calcularRelevancia).
 //
+// Corpo { secao: "artigo", link } devolve o texto de uma notícia, para ler dentro do site
+// (ver obterArtigo). Só aceita links dos seis sites de notícias.
+//
 // O token do TMDB fica no secret TMDB_TOKEN (o mesmo da função "tmdb") e nunca vai para o navegador.
 import { withSupabase } from 'npm:@supabase/server@1'
 import { XMLParser } from 'npm:fast-xml-parser@4'
+import { Readability } from 'npm:@mozilla/readability@0.6.0'
+import { parseHTML } from 'npm:linkedom@0.18.12'
 
 // =====================================================================
 // Cache em memória
@@ -21,11 +26,27 @@ import { XMLParser } from 'npm:fast-xml-parser@4'
 // Isso deixa o feed rápido e evita repetir chamadas ao TMDB e aos sites.
 // =====================================================================
 const cache = new Map<string, { expira: number; valor: Promise<unknown> }>()
+const LIMITE_CACHE = 150
+
+// Cada notícia lida vira uma entrada: o cache não pode crescer sem limite.
+function abrirEspacoNoCache() {
+  if (cache.size < LIMITE_CACHE) return
+  const agora = Date.now()
+  for (const [chave, guardado] of cache) {
+    if (guardado.expira <= agora) cache.delete(chave)
+  }
+  // O Map guarda a ordem de inserção: as primeiras chaves são as mais antigas.
+  for (const chave of cache.keys()) {
+    if (cache.size < LIMITE_CACHE) break
+    cache.delete(chave)
+  }
+}
 
 function lembrar<T>(chave: string, minutos: number, gerar: () => Promise<T>): Promise<T> {
   const guardado = cache.get(chave)
   if (guardado && guardado.expira > Date.now()) return guardado.valor as Promise<T>
 
+  abrirEspacoNoCache()
   const valor = gerar()
   cache.set(chave, { expira: Date.now() + minutos * 60_000, valor })
   // Erro não fica guardado: a próxima chamada tenta de novo.
@@ -400,7 +421,18 @@ function montarNoticia(item: Record<string, any>, fonte: Fonte) {
 
 type Noticia = NonNullable<ReturnType<typeof montarNoticia>>
 
-async function lerFonte(fonte: Fonte): Promise<Noticia[]> {
+// Alguns sites (g1, Cinema com Rapadura) mandam o texto completo no RSS. Ele fica guardado
+// aqui, só no servidor, como reserva para quando a página da notícia não puder ser lida.
+const MINIMO_TEXTO_COMPLETO = 1500
+let textoCompletoDoRss = new Map<string, string>()
+
+function guardarTextoCompleto(item: Record<string, any>, noticia: Noticia, destino: Map<string, string>) {
+  const html = [texto(item['content:encoded']), texto(item.description)]
+    .sort((a, b) => b.length - a.length)[0]
+  if (semHtml(html).length >= MINIMO_TEXTO_COMPLETO) destino.set(noticia.link, html)
+}
+
+async function lerFonte(fonte: Fonte, textos: Map<string, string>): Promise<Noticia[]> {
   const resposta = await fetch(fonte.url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; leitor de RSS)',
@@ -412,19 +444,22 @@ async function lerFonte(fonte: Fonte): Promise<Noticia[]> {
   const xml = await resposta.text()
   if (xml.length > 5_000_000) throw new Error(`${fonte.nome}: feed grande demais`)
 
-  const itens = leitorXml.parse(xml)?.rss?.channel?.item ?? []
+  const itens: Record<string, any>[] = leitorXml.parse(xml)?.rss?.channel?.item ?? []
   const maisAntiga = Date.now() - DIAS_NOTICIAS * 86_400_000
   const futuro = Date.now() + 3_600_000
 
-  return itens
-    .map((item: Record<string, any>) => montarNoticia(item, fonte))
-    .filter((n: Noticia | null): n is Noticia => {
-      if (!n) return false
-      const quando = Date.parse(n.data)
+  const noticias = itens
+    .map((item) => ({ item, noticia: montarNoticia(item, fonte) }))
+    .filter((par): par is { item: Record<string, any>; noticia: Noticia } => {
+      if (!par.noticia) return false
+      const quando = Date.parse(par.noticia.data)
       return quando >= maisAntiga && quando <= futuro
     })
-    .sort((a: Noticia, b: Noticia) => b.data.localeCompare(a.data))
+    .sort((a, b) => b.noticia.data.localeCompare(a.noticia.data))
     .slice(0, POR_FONTE)
+
+  for (const { item, noticia } of noticias) guardarTextoCompleto(item, noticia, textos)
+  return noticias.map(({ noticia }) => noticia)
 }
 
 // ---------------------------------------------------------------------
@@ -497,8 +532,9 @@ function calcularRelevancia(noticia: Noticia, termos: Termo[], agora: number) {
 
 function obterNoticias() {
   return lembrar('noticias', 15, async () => {
+    const textos = new Map<string, string>()
     const [leituras, filmes, pessoas] = await Promise.all([
-      Promise.allSettled(FONTES.map(lerFonte)),
+      Promise.allSettled(FONTES.map((fonte) => lerFonte(fonte, textos))),
       obterFilmes().catch((erro) => { console.error(erro); return null }),
       obterPessoas().catch((erro) => { console.error(erro); return [] as string[] }),
     ])
@@ -528,7 +564,194 @@ function obterNoticias() {
     }
 
     noticias.sort((a, b) => b.relevancia - a.relevancia)
+    textoCompletoDoRss = textos
     return { noticias: noticias.slice(0, TOTAL_NOTICIAS), fontes, atualizado_em: new Date().toISOString() }
+  })
+}
+
+// =====================================================================
+// Ler uma notícia dentro do site
+// A página da notícia é baixada aqui e passa pelo Readability (o mesmo "modo leitura"
+// do Firefox), que separa o texto do resto da página (menus, anúncios, comentários).
+// O site recebe só texto puro, em blocos, e o mostra com textContent.
+// Se a página não puder ser lida, usa o texto completo do RSS, quando o site o envia.
+// =====================================================================
+const HOSTS_DAS_FONTES = new Set(FONTES.map((fonte) => new URL(fonte.url).hostname))
+const TAMANHO_MAXIMO_PAGINA = 6_000_000
+const MAXIMO_BLOCOS = 300
+const MAXIMO_CARACTERES = 40_000
+
+type Bloco = { tipo: 'paragrafo' | 'titulo' | 'item' | 'citacao'; texto: string }
+
+class PedidoInvalido extends Error {}
+
+async function lerComLimite(resposta: Response, limite: number) {
+  const declarado = Number(resposta.headers.get('content-length'))
+  if (declarado > limite) throw new Error('Página grande demais')
+  const leitor = resposta.body?.getReader()
+  if (!leitor) return ''
+  const partes: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await leitor.read()
+    if (done) break
+    total += value.length
+    if (total > limite) {
+      await leitor.cancel()
+      throw new Error('Página grande demais')
+    }
+    partes.push(value)
+  }
+  const tudo = new Uint8Array(total)
+  let posicao = 0
+  for (const parte of partes) {
+    tudo.set(parte, posicao)
+    posicao += parte.length
+  }
+  return new TextDecoder().decode(tudo)
+}
+
+// Segue redirecionamentos à mão, só para os mesmos sites (nunca para outro endereço).
+async function baixarPagina(url: URL) {
+  let atual = url
+  for (let saltos = 0; saltos < 4; saltos++) {
+    const resposta = await fetch(atual, {
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; leitor de notícias)',
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+        'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+      },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (resposta.status >= 300 && resposta.status < 400) {
+      await resposta.body?.cancel()
+      const destino = resposta.headers.get('location')
+      const proximo = destino ? urlSegura(new URL(destino, atual).href) : null
+      if (!proximo || !HOSTS_DAS_FONTES.has(proximo.hostname)) throw new Error(`Redirecionamento recusado em ${atual.href}`)
+      atual = proximo
+      continue
+    }
+    if (!resposta.ok) {
+      await resposta.body?.cancel()
+      throw new Error(`${atual.hostname} respondeu ${resposta.status}`)
+    }
+    if (!(resposta.headers.get('content-type') ?? '').includes('html')) {
+      await resposta.body?.cancel()
+      throw new Error(`${atual.href} não é uma página`)
+    }
+    return await lerComLimite(resposta, TAMANHO_MAXIMO_PAGINA)
+  }
+  throw new Error(`Redirecionamentos demais em ${url.href}`)
+}
+
+// Chamadas para outras matérias e convites que não fazem parte do texto.
+const CHAMADA = /^(leia (também|mais)|saiba mais|veja (também|mais)|assista( também)?|related|read more|more from|sign up|subscribe|click here)\b/i
+// Rótulos soltos de caixas do site ("Confira:" antecede um vídeo, que não aparece no leitor).
+const ROTULO_SOLTO = /^(confira|assista|veja|watch|thr newsletters|newsletters?|mais do g1|adicionar|adicione o g1 .*)[:.!]?$/i
+
+// O g1 marca o corpo da matéria com classes próprias. Recortar por elas evita legendas de foto
+// e as listas "Mais do G1" do fim da página, que o Readability mantém.
+const CORPO_POR_SITE: Record<string, string> = {
+  'g1.globo.com': '.content-text__container, .content-intertitle, .content-unordered-list',
+}
+
+function limparTexto(valor: string) {
+  return valor
+    .replace(/[ \t\r\f\v ]+/g, ' ')
+    .split('\n').map((linha) => linha.trim()).filter(Boolean).join('\n')
+}
+
+// HTML do texto → blocos de texto puro. <br> vira quebra de linha (listas de indicados, por exemplo).
+// O linkedom não traz os tipos do DOM para o Deno: o "any" evita erros que seriam só de tipagem.
+type Texto = { blocos: Bloco[]; cortado: boolean }
+
+function blocosDoHtml(html: string): Texto {
+  const { document }: any = parseHTML(`<!doctype html><html><body>${html.replace(/<br\s*\/?>/gi, '\n')}</body></html>`)
+  for (const lixo of document.querySelectorAll('script, style, noscript, figure, figcaption, iframe, form, button, aside, nav')) {
+    lixo.remove()
+  }
+
+  const blocos: Bloco[] = []
+  let cortado = false
+  let caracteres = 0
+  const adicionar = (tipo: Bloco['tipo'], bruto: string) => {
+    const textoLimpo = limparTexto(bruto)
+    if (!textoLimpo || ROTULO_SOLTO.test(textoLimpo)) return
+    if (textoLimpo.length < 140 && CHAMADA.test(textoLimpo)) return
+    if (blocos.length >= MAXIMO_BLOCOS || caracteres >= MAXIMO_CARACTERES) {
+      cortado = true
+      return
+    }
+    blocos.push({ tipo, texto: textoLimpo.slice(0, 4000) })
+    caracteres += textoLimpo.length
+  }
+
+  // h5 e h6 ficam de fora: os sites os usam para créditos ("Imagens: divulgação").
+  const elementos = document.querySelectorAll('p, h2, h3, h4, li, blockquote')
+  for (const el of elementos) {
+    // Um parágrafo dentro de um item de lista ou de uma citação já entra no texto deles.
+    if (el.parentElement?.closest('li, blockquote')) continue
+    const nome = el.tagName.toLowerCase()
+    const classe = String(el.getAttribute('class') ?? '')
+    if (nome === 'blockquote' && /twitter|instagram|tiktok/i.test(classe)) continue
+    const conteudo = String(el.textContent ?? '')
+    // Linha curta que é quase toda um link: chamada para outra matéria ("ESNOBADOS: …").
+    const emLinks = [...el.querySelectorAll('a')].reduce((total: number, a: any) => total + String(a.textContent ?? '').trim().length, 0)
+    const tamanho = conteudo.trim().length
+    if (tamanho > 0 && tamanho < 220 && emLinks / tamanho >= 0.6) continue
+    const tipo: Bloco['tipo'] = nome === 'li' ? 'item' : nome === 'blockquote' ? 'citacao' : nome === 'p' ? 'paragrafo' : 'titulo'
+    adicionar(tipo, conteudo)
+  }
+
+  // Texto sem parágrafos marcados (o RSS do g1): cada linha vira um parágrafo.
+  // Quando ele começa com uma foto, as linhas curtas logo depois são a legenda e o crédito.
+  if (elementos.length === 0) {
+    const linhas = String(document.body?.textContent ?? '').split('\n').map((linha) => linha.trim()).filter(Boolean)
+    let inicio = 0
+    if (/^\s*<img\b/i.test(html)) {
+      while (inicio < linhas.length && inicio < 3 && linhas[inicio].length < 80) inicio++
+    }
+    for (const linha of linhas.slice(inicio)) adicionar('paragrafo', linha)
+  }
+  return { blocos, cortado }
+}
+
+function extrairDaPagina(html: string, host: string) {
+  // Scripts e estilos não fazem parte do texto e só deixariam a leitura mais lenta.
+  const semScripts = html.replace(/<(script|style|noscript|svg)\b[\s\S]*?<\/\1>/gi, '')
+  const { document }: any = parseHTML(semScripts)
+
+  const seletor = CORPO_POR_SITE[host]
+  if (seletor) {
+    const partes = [...document.querySelectorAll(seletor)]
+    if (partes.length >= 2) return blocosDoHtml(partes.map((parte: any) => parte.outerHTML).join('\n'))
+  }
+
+  const artigo = new Readability(document, { charThreshold: 300 }).parse()
+  return artigo?.content ? blocosDoHtml(artigo.content) : { blocos: [], cortado: false }
+}
+
+function obterArtigo(link: unknown) {
+  const url = typeof link === 'string' ? urlSegura(link) : null
+  if (!url || !HOSTS_DAS_FONTES.has(url.hostname)) throw new PedidoInvalido('Link fora das fontes do feed.')
+
+  return lembrar(`artigo ${url.href}`, 360, async () => {
+    let texto: Texto = { blocos: [], cortado: false }
+    try {
+      texto = extrairDaPagina(await baixarPagina(url), url.hostname)
+    } catch (erro) {
+      console.error(erro)
+    }
+    let origem = 'pagina'
+    const reserva = textoCompletoDoRss.get(url.href)
+    if (texto.blocos.length < 2 && reserva) {
+      texto = blocosDoHtml(reserva)
+      origem = 'rss'
+    }
+    if (texto.blocos.length === 0) throw new Error(`Sem texto para ${url.href}`)
+    // "cortado": o texto passou do limite e o restante só pode ser lido no site.
+    return { ...texto, origem }
   })
 }
 
@@ -547,8 +770,10 @@ export default {
     try {
       if (corpo?.secao === 'filmes') return Response.json(await obterFilmes())
       if (corpo?.secao === 'noticias') return Response.json(await obterNoticias())
-      return Response.json({ erro: 'Envie secao: "filmes" ou "noticias".' }, { status: 400 })
+      if (corpo?.secao === 'artigo') return Response.json(await obterArtigo(corpo.link))
+      return Response.json({ erro: 'Envie secao: "filmes", "noticias" ou "artigo".' }, { status: 400 })
     } catch (erro) {
+      if (erro instanceof PedidoInvalido) return Response.json({ erro: erro.message }, { status: 400 })
       // O detalhe vai só para o log da função; o site recebe uma mensagem genérica.
       console.error(erro)
       return Response.json({ erro: 'Falha ao montar o feed.' }, { status: 502 })

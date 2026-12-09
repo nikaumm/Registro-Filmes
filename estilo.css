@@ -463,7 +463,6 @@ button.discreto:hover {
   margin-bottom: 12px;
 }
 
-.grade-2,
 .grade-registro {
   display: grid;
   gap: 20px;
@@ -506,6 +505,42 @@ button.discreto:hover {
 
 .grafico-alto {
   height: 300px;
+}
+
+/* Painel */
+.painel,
+.painel-graficos {
+  display: grid;
+  gap: 20px;
+}
+
+/* Até os dados chegarem, o Painel fica invisível e depois entra de uma vez (ver animarPainel) */
+.painel.aguardando {
+  opacity: 0;
+}
+
+/* Entrada: os cartões sobem e aparecem um depois do outro, junto com as barras dos gráficos */
+.painel.entrando .kpi,
+.painel.entrando .painel-graficos > .cartao {
+  animation: surgir 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.painel.entrando .kpi:nth-child(2) { animation-delay: 60ms; }
+.painel.entrando .kpi:nth-child(3) { animation-delay: 120ms; }
+.painel.entrando .kpi:nth-child(4) { animation-delay: 180ms; }
+.painel.entrando .painel-graficos > .cartao:nth-child(1) { animation-delay: 80ms; }
+.painel.entrando .painel-graficos > .cartao:nth-child(2) { animation-delay: 170ms; }
+.painel.entrando .painel-graficos > .cartao:nth-child(3) { animation-delay: 240ms; }
+
+@keyframes surgir {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+.kpis-painel .kpi {
+  border-left: 3px solid var(--cor-grafico-destaque);
 }
 
 /* Listas */
@@ -709,6 +744,37 @@ legend {
   color: var(--cor-texto-suave);
 }
 
+.previa {
+  flex-wrap: wrap;
+}
+
+.previa-texto {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+/* Escolha do idioma do título (português ou inglês) */
+.previa-idioma {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+
+.previa-idioma .alternador {
+  background: var(--cor-superficie);
+}
+
+.previa-idioma .alternador button {
+  padding: 4px 12px;
+  font-size: 14px;
+}
+
+/* Séries em andamento, embaixo do formulário de série */
+.registro-serie {
+  display: grid;
+  gap: 20px;
+}
+
 /* Alternador (Filme | Série) */
 .alternador {
   display: inline-flex;
@@ -787,6 +853,39 @@ legend {
   min-width: 52px;
 }
 
+/* Capa pequena ao lado de cada filme ou série do ano */
+.capa-linha {
+  flex: none;
+  width: 42px;
+}
+
+.capa-linha .poster {
+  width: 100%;
+  border-radius: 6px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 15%);
+}
+
+.capa-linha .poster-vazio {
+  box-shadow: none;
+}
+
+/* Capa encontrada depois que a lista já estava na tela */
+.poster.surgindo {
+  animation: aparecer 0.4s ease both;
+}
+
+@keyframes aparecer {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (min-width: 640px) {
+  .capa-linha {
+    width: 48px;
+  }
+}
+
 /* =====================================================================
    Feed
    ===================================================================== */
@@ -812,13 +911,14 @@ legend {
   font-size: 14px;
 }
 
-/* Notícias */
+/* Notícias: a primeira em destaque e as outras numa lista compacta.
+   No computador, o destaque fica à esquerda e as quatro seguintes ao lado dele. */
 .noticias {
   margin: 0;
   padding: 0;
   list-style: none;
   display: grid;
-  column-gap: 32px;
+  column-gap: 28px;
 }
 
 .noticia {
@@ -830,17 +930,32 @@ legend {
   border-top: 0;
 }
 
-.noticia-link {
+/* A notícia inteira é um botão que abre o texto logo abaixo */
+.noticia-abrir {
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: flex-start;
   gap: 14px;
   padding: 14px 0;
   color: inherit;
-  text-decoration: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-weight: inherit;
+  text-align: left;
 }
 
-.noticia-link:hover .noticia-titulo {
+.noticia-abrir:hover {
+  background: transparent;
+}
+
+.noticia-abrir:hover .noticia-titulo,
+.noticia.aberta .noticia-titulo {
   color: var(--cor-acento);
+}
+
+.noticia-abrir:hover .noticia-titulo {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -856,6 +971,22 @@ legend {
 .noticia-meta {
   color: var(--cor-texto-suave);
   font-size: 13px;
+}
+
+.noticia-acao {
+  justify-self: start;
+  margin-top: 2px;
+  color: var(--cor-acento);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.noticia-acao::after {
+  content: " ↓";
+}
+
+.noticia.aberta .noticia-acao::after {
+  content: " ↑";
 }
 
 .noticia-meta strong {
@@ -914,6 +1045,194 @@ legend {
   object-fit: cover;
   background: var(--cor-chip);
   border-radius: var(--raio-pequeno);
+}
+
+/* Na lista compacta, o resumo fica só no destaque e no texto aberto */
+.noticia:not(.destaque) .noticia-resumo {
+  display: none;
+}
+
+/* Destaque: foto grande em cima e título maior */
+.noticia.destaque .noticia-abrir {
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.noticia.destaque .noticia-imagem {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+
+.noticia.destaque .noticia-titulo {
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  font-family: var(--fonte-titulo);
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.noticia.destaque .noticia-resumo {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  font-size: 15px;
+}
+
+/* Destaque sem foto (fontes sem imagem permitida): um painel de cor no lugar da foto */
+.noticia.destaque:not(:has(.noticia-imagem)) .noticia-abrir {
+  padding: 20px;
+  background: var(--cor-destaque);
+  border-radius: var(--raio-pequeno);
+}
+
+.noticia.destaque.esqueleto {
+  display: grid;
+  align-content: start;
+  padding-top: 4px;
+}
+
+.noticia.destaque.esqueleto .noticia-imagem {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 8px;
+}
+
+/* Texto da notícia aberto dentro do Feed: uma coluna de leitura no meio do cartão */
+.leitor {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 18px;
+  margin: 4px 0 18px;
+  padding: 20px 16px 22px;
+  background: var(--cor-fundo);
+  border: 1px solid var(--cor-linha);
+  border-radius: var(--raio);
+  animation: abrir-leitor 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.leitor:focus {
+  outline: none;
+}
+
+.leitor:focus-visible {
+  outline: 2px solid var(--cor-acento);
+}
+
+.leitor > * {
+  width: 100%;
+  max-width: 700px;
+  margin-inline: auto;
+}
+
+.leitor-cabeca {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.leitor-titulos {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.leitor-cabeca h3 {
+  color: var(--cor-texto);
+  font-family: var(--fonte-titulo);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+  text-transform: none;
+}
+
+.leitor-corpo {
+  display: grid;
+  gap: 18px;
+}
+
+.leitor-corpo .noticia-imagem {
+  width: 100%;
+  max-height: 380px;
+  aspect-ratio: 16 / 9;
+}
+
+.leitor-texto {
+  font-size: 17px;
+  line-height: 1.7;
+  overflow-wrap: break-word;
+}
+
+.leitor-texto > * {
+  margin: 0 0 1em;
+}
+
+.leitor-texto > :last-child {
+  margin-bottom: 0;
+}
+
+/* Quebras de linha do texto original (listas de indicados, por exemplo) */
+.leitor-texto p,
+.leitor-texto li {
+  white-space: pre-line;
+}
+
+.leitor-texto h4 {
+  margin-top: 1.4em;
+  font-size: 18px;
+  line-height: 1.35;
+}
+
+.leitor-texto ul {
+  padding-left: 1.3em;
+}
+
+.leitor-texto li + li {
+  margin-top: 0.3em;
+}
+
+.leitor-texto blockquote {
+  padding-left: 16px;
+  color: var(--cor-texto-suave);
+  font-style: italic;
+  border-left: 3px solid var(--cor-borda);
+}
+
+.leitor-texto.esqueleto {
+  display: grid;
+  gap: 6px;
+}
+
+.leitor-texto.esqueleto .linha {
+  height: 14px;
+  margin: 0;
+}
+
+.leitor-aviso {
+  color: var(--cor-texto-suave);
+  font-size: 15px;
+}
+
+.leitor-texto > button {
+  justify-self: start;
+}
+
+.leitor-rodape {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--cor-linha);
+}
+
+@keyframes abrir-leitor {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
 }
 
 .rodape-secao {
@@ -1532,10 +1851,6 @@ legend {
     grid-template-columns: repeat(4, 1fr);
   }
 
-  .grade-2 {
-    grid-template-columns: 1fr 1fr;
-  }
-
   .grade-registro {
     grid-template-columns: 3fr 2fr;
     align-items: start;
@@ -1549,13 +1864,67 @@ legend {
     grid-column: auto;
   }
 
-  /* Notícias em duas colunas: a linha divisória some na primeira linha das duas */
+  /* Notícias: o destaque ocupa a coluna da esquerda na altura das quatro seguintes.
+     As notícias de "Mostrar mais" continuam abaixo, em duas colunas. */
   .noticias {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+
+  .noticia.destaque {
+    grid-row: span 4;
+  }
+
+  /* A primeira da coluna da direita não leva linha em cima */
+  .noticia.destaque + .noticia {
+    border-top: 0;
+  }
+
+  /* A foto do destaque estica para acompanhar a altura da lista ao lado */
+  .noticia.destaque .noticia-imagem {
+    flex: 1 1 0;
+    min-height: 210px;
+    aspect-ratio: auto;
+  }
+
+  .noticia.destaque.esqueleto .noticia-imagem {
+    flex: none;
+    aspect-ratio: 16 / 9;
+  }
+
+  .leitor {
+    padding: 28px 32px 30px;
+  }
+
+  .leitor-cabeca h3 {
+    font-size: 28px;
+  }
+
+  /* Painel: indicadores numa coluna fixa à esquerda, gráficos no resto da largura */
+  .painel {
+    grid-template-columns: 200px minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .kpis-painel {
+    grid-template-columns: 1fr;
+    position: sticky;
+    top: 88px;
+  }
+
+  .painel-graficos {
     grid-template-columns: 1fr 1fr;
   }
 
-  .noticia:nth-child(2) {
-    border-top: 0;
+  .grafico-largo {
+    grid-column: 1 / -1;
+  }
+
+  .painel .grafico {
+    height: 300px;
+  }
+
+  .painel .grafico-alto {
+    height: 360px;
   }
 }
 

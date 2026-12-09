@@ -194,8 +194,14 @@ function abrirAba(nome) {
   }
   if (nome === "perfil") elemento("config-perfil").setAttribute("aria-current", "page");
   else elemento("config-perfil").removeAttribute("aria-current");
-  // Com a aba escondida as fileiras não têm largura: as setas são recalculadas ao voltar.
-  if (nome === "feed") FILEIRAS.forEach(atualizarSetas);
+  // Com a aba escondida as fileiras não têm largura: as setas (e o texto de notícia aberto)
+  // são recalculados ao voltar.
+  if (nome === "feed") {
+    FILEIRAS.forEach(atualizarSetas);
+    reposicionarLeitor();
+  }
+  // O Painel já carregado só repete a entrada dos cartões e dos gráficos.
+  if (nome === "painel" && abasCarregadas.has("painel")) animarPainel();
   carregarAba(nome);
 }
 
@@ -204,7 +210,7 @@ async function carregarAba(nome) {
   abasCarregadas.add(nome);
   if (nome === "feed") await carregarFeed();
   if (nome === "painel") await carregarPainel();
-  if (nome === "registrar") await Promise.all([carregarUltimos(), carregarUltimasSeries()]);
+  if (nome === "registrar") await Promise.all([carregarUltimos(), carregarUltimasSeries(), carregarSeriesEmAndamento()]);
   if (nome === "ano") await carregarAnos();
   if (nome === "perfil") await carregarPerfil();
 }
@@ -227,7 +233,9 @@ window.addEventListener("hashchange", () => {
 // =====================================================================
 // 5. Feed: notícias e filmes do momento (Edge Function "feed")
 // =====================================================================
-const NOTICIAS_POR_VEZ = 8;
+// Começa com 5 notícias (1 em destaque + 4 ao lado); cada "Mostrar mais" acrescenta 6.
+const NOTICIAS_INICIAIS = 5;
+const NOTICIAS_POR_CLIQUE = 6;
 const FILEIRAS = ["em_cartaz", "recentes", "em_breve"];
 // Mesmos domínios do img-src da Content Security Policy (index.html) e da Edge Function.
 const HOSTS_IMAGEM_NOTICIA = new Set(["s2-g1.glbimg.com", "cinemacomrapadura.com.br", "variety.com", "deadline.com"]);
@@ -237,10 +245,15 @@ const estadoFeed = {
   noticias: null,
   idioma: "todas",
   ordem: "relevancia",
-  mostrando: NOTICIAS_POR_VEZ,
+  mostrando: NOTICIAS_INICIAIS,
+  // link da notícia aberta para leitura (só uma por vez)
+  aberta: null,
   // tmdb_id → registro mais recente do filme na minha lista
   registrados: new Map(),
 };
+
+// link → pedido do texto da notícia. Abrir de novo a mesma notícia não repete a busca.
+const textosDasNoticias = new Map();
 
 const formatoDataCurta = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short", timeZone: "UTC" });
 const formatoNotaTmdb = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -295,8 +308,8 @@ function urlHttps(valor, hosts) {
   }
 }
 
-async function chamarFeed(secao) {
-  const { data, error } = await banco.functions.invoke("feed", { body: { secao } });
+async function chamarFeed(secao, extras = {}) {
+  const { data, error } = await banco.functions.invoke("feed", { body: { secao, ...extras } });
   if (error) throw error;
   return data;
 }
@@ -327,11 +340,14 @@ async function carregarFeed() {
 async function carregarNoticias() {
   const lista = elemento("lista-noticias");
   lista.setAttribute("aria-busy", "true");
-  lista.replaceChildren(...Array.from({ length: 4 }, () => {
-    const item = criar("li", "noticia esqueleto");
+  // Esqueleto no mesmo formato da lista: o destaque com foto e quatro notícias ao lado.
+  lista.replaceChildren(...Array.from({ length: NOTICIAS_INICIAIS }, (_, i) => {
+    const item = criar("li", i === 0 ? "noticia destaque esqueleto" : "noticia esqueleto");
+    if (i === 0) item.append(criar("span", "noticia-imagem"));
     item.append(criar("span", "linha curta"), criar("span", "linha"), criar("span", "linha media"));
     return item;
   }));
+  estadoFeed.aberta = null;
   elemento("mais-noticias").hidden = true;
   elemento("fontes-noticias").textContent = "";
 
@@ -353,15 +369,21 @@ function noticiasFiltradas() {
     : lista.sort((a, b) => b.relevancia - a.relevancia);
 }
 
-function criarNoticia(noticia) {
-  const item = criar("li", "noticia");
-  const link = urlHttps(noticia.link);
-  if (!link) return null;
+function criarFotoNoticia(noticia) {
+  const imagem = urlHttps(noticia.imagem ?? "", HOSTS_IMAGEM_NOTICIA);
+  if (!imagem) return null;
+  const foto = criar("img", "noticia-imagem");
+  foto.src = imagem;
+  foto.alt = "";
+  foto.decoding = "async";
+  foto.referrerPolicy = "no-referrer";
+  // Se a imagem não carregar, a notícia fica só com o texto.
+  foto.addEventListener("error", () => foto.remove());
+  return foto;
+}
 
-  const cartao = criarLinkExterno("", link, "noticia-link");
-  const texto = criar("div", "noticia-texto");
-
-  const meta = criar("p", "noticia-meta");
+function criarMetaNoticia(noticia, tag = "span") {
+  const meta = criar(tag, "noticia-meta");
   meta.append(criar("strong", "", noticia.fonte));
   const quando = criar("time", "", tempoRelativo(noticia.data));
   quando.dateTime = noticia.data;
@@ -372,30 +394,44 @@ function criarNoticia(noticia) {
     idioma.title = "Notícia em inglês";
     meta.append(idioma);
   }
+  return meta;
+}
 
-  texto.append(meta, criar("p", "noticia-titulo", noticia.titulo));
-  if (noticia.resumo) texto.append(criar("p", "noticia-resumo", noticia.resumo));
+// Cada notícia é um botão que abre o texto ali mesmo, no Feed. O link para o site
+// original fica dentro do texto aberto. A primeira notícia aparece em destaque.
+function criarNoticia(noticia, posicao) {
+  const link = urlHttps(noticia.link);
+  if (!link) return null;
+  const destaque = posicao === 0;
+  const item = criar("li", destaque ? "noticia destaque" : "noticia");
+  item.dataset.link = link;
+
+  const botao = criarBotao("", () => alternarLeitura(item, noticia), "noticia-abrir");
+  botao.setAttribute("aria-expanded", "false");
+  const idTitulo = `noticia-${posicao}-titulo`;
+  const idMeta = `noticia-${posicao}-meta`;
+  botao.setAttribute("aria-labelledby", idTitulo);
+  botao.setAttribute("aria-describedby", idMeta);
+
+  const texto = criar("span", "noticia-texto");
+  const meta = criarMetaNoticia(noticia);
+  meta.id = idMeta;
+  const titulo = criar("span", "noticia-titulo", noticia.titulo);
+  titulo.id = idTitulo;
+  texto.append(meta, titulo);
+  if (noticia.resumo) texto.append(criar("span", "noticia-resumo", noticia.resumo));
   if (noticia.sobre?.length) {
-    const sobre = criar("p", "noticia-sobre");
+    const sobre = criar("span", "noticia-sobre");
     sobre.append(...noticia.sobre.map((nome) => criar("span", "chip", nome)));
     texto.append(sobre);
   }
-  cartao.append(texto);
+  texto.append(criar("span", "noticia-acao", "Ler aqui"));
 
-  const imagem = urlHttps(noticia.imagem ?? "", HOSTS_IMAGEM_NOTICIA);
-  if (imagem) {
-    const foto = criar("img", "noticia-imagem");
-    foto.src = imagem;
-    foto.alt = "";
-    foto.loading = "lazy";
-    foto.decoding = "async";
-    foto.referrerPolicy = "no-referrer";
-    // Se a imagem não carregar, a notícia fica só com o texto.
-    foto.addEventListener("error", () => foto.remove());
-    cartao.append(foto);
-  }
-
-  item.append(cartao);
+  const foto = criarFotoNoticia(noticia);
+  // Só o destaque carrega a foto de imediato; as outras esperam aparecer na tela.
+  if (foto && !destaque) foto.loading = "lazy";
+  botao.append(...(foto ? (destaque ? [foto, texto] : [texto, foto]) : [texto]));
+  item.append(botao);
   return item;
 }
 
@@ -409,6 +445,11 @@ function mostrarNoticias() {
     ? visiveis
     : [criar("li", "vazio", "Nenhuma notícia nos últimos dias.")]));
 
+  // A notícia que estava aberta continua aberta (por exemplo, depois de "Mostrar mais").
+  const aberta = visiveis.find((item) => item.dataset.link === estadoFeed.aberta);
+  if (aberta) abrirLeitura(aberta, noticias.find((n) => urlHttps(n.link) === estadoFeed.aberta), { rolar: false });
+  else estadoFeed.aberta = null;
+
   const restantes = noticias.length - estadoFeed.mostrando;
   const mais = elemento("mais-noticias");
   mais.hidden = restantes <= 0;
@@ -420,29 +461,222 @@ function mostrarNoticias() {
     : "";
 }
 
+// ---------- Ler a notícia dentro do Feed ----------
+// O texto aparece num bloco da largura do cartão, logo abaixo da linha da notícia.
+// No computador, o destaque e as quatro notícias ao lado formam um grupo: o texto
+// abre abaixo do grupo todo, para não desmontar a grade. No celular, logo abaixo da notícia.
+function ultimoDaLinha(item) {
+  const itens = [...item.parentElement.querySelectorAll(":scope > .noticia")];
+  const caixas = itens.map((outro) => outro.getBoundingClientRect());
+  let { top: topo, bottom: base } = caixas[itens.indexOf(item)];
+  let ultimo = itens.indexOf(item);
+  let cresceu = true;
+  while (cresceu) {
+    cresceu = false;
+    caixas.forEach(({ top: outroTopo, bottom: outraBase }, indice) => {
+      // Notícias que só se encostam (uma embaixo da outra) não estão na mesma linha.
+      if (outroTopo >= base - 1 || outraBase <= topo + 1) return;
+      if (outroTopo < topo) { topo = outroTopo; cresceu = true; }
+      if (outraBase > base) { base = outraBase; cresceu = true; }
+      ultimo = Math.max(ultimo, indice);
+    });
+  }
+  return itens[ultimo];
+}
+
+function alturaDoTopo() {
+  return document.querySelector(".topo").offsetHeight + 12;
+}
+
+function rolarAte(alvo) {
+  const destino = alvo.getBoundingClientRect().top + window.scrollY - alturaDoTopo();
+  window.scrollTo({ top: Math.max(0, destino), behavior: reduzirMovimento.matches ? "auto" : "smooth" });
+}
+
+function fecharLeitura(devolverFoco = false) {
+  const leitor = elemento("leitor-noticia");
+  const item = document.querySelector("#lista-noticias > .noticia.aberta");
+  leitor?.remove();
+  estadoFeed.aberta = null;
+  if (!item) return;
+  item.classList.remove("aberta");
+  item.querySelector(".noticia-acao").textContent = "Ler aqui";
+  const botao = item.querySelector(".noticia-abrir");
+  botao.setAttribute("aria-expanded", "false");
+  botao.removeAttribute("aria-controls");
+  if (devolverFoco) {
+    botao.focus({ preventScroll: true });
+    const caixa = item.getBoundingClientRect();
+    if (caixa.top < alturaDoTopo() || caixa.bottom > window.innerHeight) rolarAte(item);
+  }
+}
+
+function alternarLeitura(item, noticia) {
+  if (estadoFeed.aberta === item.dataset.link) fecharLeitura(true);
+  else abrirLeitura(item, noticia, { rolar: true });
+}
+
+// rolar: leva a notícia para o topo da tela. focar: põe o foco do teclado no texto aberto.
+function abrirLeitura(item, noticia, { rolar, focar = rolar }) {
+  fecharLeitura();
+  const link = item.dataset.link;
+  estadoFeed.aberta = link;
+  item.classList.add("aberta");
+  item.querySelector(".noticia-acao").textContent = "Recolher";
+  const botao = item.querySelector(".noticia-abrir");
+  botao.setAttribute("aria-expanded", "true");
+  botao.setAttribute("aria-controls", "leitor-noticia");
+
+  const leitor = criar("li", "leitor");
+  leitor.id = "leitor-noticia";
+  leitor.tabIndex = -1;
+  leitor.setAttribute("role", "region");
+  leitor.setAttribute("aria-label", `Texto da notícia: ${noticia.titulo}`);
+
+  const cabeca = criar("div", "leitor-cabeca");
+  const titulos = criar("div", "leitor-titulos");
+  titulos.append(criarMetaNoticia(noticia, "p"), criar("h3", "", noticia.titulo));
+  const fechar = criarBotao("✕", () => fecharLeitura(true), "botao-icone");
+  fechar.setAttribute("aria-label", "Recolher a notícia");
+  cabeca.append(titulos, fechar);
+
+  const corpo = criar("div", "leitor-corpo");
+  const foto = criarFotoNoticia(noticia);
+  if (foto) corpo.append(foto);
+  const texto = criar("div", "leitor-texto");
+  texto.setAttribute("aria-busy", "true");
+  texto.append(...Array.from({ length: 5 }, (_, i) => criar("span", i === 4 ? "linha media" : "linha")));
+  texto.classList.add("esqueleto");
+  corpo.append(texto);
+
+  const rodape = criar("div", "leitor-rodape");
+  rodape.append(
+    criarLinkExterno(`Ler no site ${noticia.fonte} ↗`, link, "botao-link"),
+    criarBotao("Recolher", () => fecharLeitura(true))
+  );
+
+  leitor.append(cabeca, corpo, rodape);
+  // Esc dentro do texto recolhe a notícia e devolve o foco para ela.
+  leitor.addEventListener("keydown", (evento) => {
+    if (evento.key === "Escape") fecharLeitura(true);
+  });
+  ultimoDaLinha(item).after(leitor);
+
+  if (rolar) {
+    // Se o texto abriu logo abaixo da notícia, a notícia fica no topo da tela; se abriu
+    // abaixo do grupo, o próprio texto fica no topo.
+    rolarAte(leitor.previousElementSibling === item ? item : leitor);
+  }
+  if (focar) leitor.focus({ preventScroll: true });
+  preencherLeitura(leitor, texto, noticia, link);
+}
+
+async function preencherLeitura(leitor, texto, noticia, link) {
+  let pedido = textosDasNoticias.get(link);
+  if (!pedido) {
+    pedido = chamarFeed("artigo", { link });
+    textosDasNoticias.set(link, pedido);
+    // Falhou: a próxima tentativa busca de novo.
+    pedido.catch(() => textosDasNoticias.delete(link));
+  }
+
+  let artigo = null;
+  let falha = null;
+  try {
+    artigo = await pedido;
+  } catch (error) {
+    falha = error;
+  }
+  // Enquanto o texto chegava, a notícia pode ter sido fechada ou trocada.
+  if (!leitor.isConnected || estadoFeed.aberta !== link) return;
+
+  texto.classList.remove("esqueleto");
+  texto.removeAttribute("aria-busy");
+  const blocos = Array.isArray(artigo?.blocos) ? artigo.blocos.filter((b) => typeof b?.texto === "string") : [];
+
+  if (blocos.length === 0) {
+    if (falha && ehFalhaDeConexao(falha)) mostrarPausado();
+    const desatualizada = falha?.context?.status === 400 || falha?.context?.status === 404;
+    const partes = [];
+    if (noticia.resumo) partes.push(criar("p", "", noticia.resumo));
+    partes.push(criar("p", "leitor-aviso", desatualizada
+      ? "Para ler aqui, publique a versão nova da função “feed” no Supabase (veja o README). Enquanto isso, leia no site."
+      : "Não consegui trazer o texto completo desta notícia agora. Você pode ler no site ou tentar de novo."));
+    if (!desatualizada) {
+      partes.push(criarBotao("Tentar de novo", () => {
+        const item = document.querySelector(`#lista-noticias > .noticia[data-link="${CSS.escape(link)}"]`);
+        if (item) abrirLeitura(item, noticia, { rolar: false, focar: true });
+      }));
+    }
+    texto.replaceChildren(...partes);
+    return;
+  }
+
+  const TAG = { paragrafo: "p", titulo: "h4", item: "li", citacao: "blockquote" };
+  const nos = [];
+  let listaAtual = null;
+  for (const bloco of blocos) {
+    const tag = TAG[bloco.tipo] ?? "p";
+    if (tag === "li") {
+      // Itens seguidos formam uma lista só.
+      if (!listaAtual) {
+        listaAtual = criar("ul");
+        nos.push(listaAtual);
+      }
+      listaAtual.append(criar("li", "", bloco.texto));
+      continue;
+    }
+    listaAtual = null;
+    nos.push(criar(tag, "", bloco.texto));
+  }
+  if (artigo.cortado) nos.push(criar("p", "leitor-aviso", "O texto continua no site original."));
+  texto.replaceChildren(...nos);
+}
+
+// Ao virar o celular ou redimensionar a janela, a grade muda: o texto aberto muda de lugar junto.
+function reposicionarLeitor() {
+  const leitor = elemento("leitor-noticia");
+  const item = document.querySelector("#lista-noticias > .noticia.aberta");
+  // Com o Feed escondido não há medidas; a posição é refeita quando ele volta.
+  if (!leitor || !item || elemento("aba-feed").hidden) return;
+  leitor.remove();
+  ultimoDaLinha(item).after(leitor);
+}
+
+let esperaRedimensionar;
+window.addEventListener("resize", () => {
+  clearTimeout(esperaRedimensionar);
+  esperaRedimensionar = setTimeout(reposicionarLeitor, 150);
+});
+
+function trocarFiltroNoticias() {
+  estadoFeed.mostrando = NOTICIAS_INICIAIS;
+  estadoFeed.aberta = null;
+  mostrarNoticias();
+}
+
 for (const botao of document.querySelectorAll("[data-idioma]")) {
   botao.addEventListener("click", () => {
     estadoFeed.idioma = botao.dataset.idioma;
-    estadoFeed.mostrando = NOTICIAS_POR_VEZ;
     for (const outro of document.querySelectorAll("[data-idioma]")) {
       outro.setAttribute("aria-pressed", String(outro === botao));
     }
-    mostrarNoticias();
+    trocarFiltroNoticias();
   });
 }
 
 elemento("ordem-noticias").addEventListener("change", (evento) => {
   estadoFeed.ordem = evento.target.value;
-  estadoFeed.mostrando = NOTICIAS_POR_VEZ;
-  mostrarNoticias();
+  trocarFiltroNoticias();
 });
 
 elemento("mais-noticias").addEventListener("click", () => {
   const primeiraNova = estadoFeed.mostrando;
-  estadoFeed.mostrando += NOTICIAS_POR_VEZ;
+  estadoFeed.mostrando += NOTICIAS_POR_CLIQUE;
   mostrarNoticias();
   // Leva o foco para a primeira notícia nova, para quem navega pelo teclado não voltar ao topo.
-  elemento("lista-noticias").children[primeiraNova]?.querySelector("a")?.focus({ preventScroll: true });
+  document.querySelectorAll("#lista-noticias > .noticia")[primeiraNova]
+    ?.querySelector(".noticia-abrir")?.focus({ preventScroll: true });
 });
 
 // ---------- Filmes: em cartaz, recentes e em breve ----------
@@ -734,8 +968,21 @@ function corDoTema(nome) {
   return getComputedStyle(document.documentElement).getPropertyValue(nome).trim();
 }
 
+// Entrada dos gráficos: cada barra cresce com uma desaceleração suave, uma logo depois
+// da outra. Só na primeira vez que o gráfico aparece (modo "default"); passar o mouse
+// e redimensionar continuam rápidos.
+function animacaoDeEntrada(animar) {
+  if (!animar || reduzirMovimento.matches) return false;
+  return {
+    duration: 850,
+    easing: "easeOutQuart",
+    delay: (contexto) => (contexto.type === "data" && contexto.mode === "default" ? 120 + contexto.dataIndex * 45 : 0),
+  };
+}
+
 // opcoes: { horizontal, maximo, destaque, titulos (rótulos completos para a dica) }
-function desenharGrafico(id, rotulos, valores, opcoes = {}) {
+// animar = false redesenha sem animação (por exemplo, ao trocar o tema).
+function desenharGrafico(id, rotulos, valores, opcoes = {}, animar = true) {
   dadosGraficos[id] = { rotulos, valores, opcoes };
   const { horizontal = false, maximo, destaque = false, titulos } = opcoes;
   const texto = corDoTema("--cor-texto-suave");
@@ -743,6 +990,14 @@ function desenharGrafico(id, rotulos, valores, opcoes = {}) {
   const eixoValor = { beginAtZero: true, grid: { color: linha }, border: { display: false }, ticks: { color: texto, precision: 0 } };
   const eixoRotulo = { grid: { display: false }, border: { display: false }, ticks: { color: texto } };
   if (maximo) eixoValor.max = maximo;
+  // Nos gráficos deitados, o nome fica à esquerda e o Chart.js limita a largura dessa coluna:
+  // nome longo demais seria cortado. Ele é encurtado conforme a largura do gráfico
+  // (a dica, ao passar o mouse, mostra o nome inteiro).
+  if (horizontal) {
+    eixoRotulo.ticks.callback = function (valor) {
+      return encurtar(String(this.getLabelForValue(valor)), this.chart.width < 480 ? 17 : 26);
+    };
+  }
 
   graficos[id]?.destroy();
   graficos[id] = new Chart(elemento(id), {
@@ -758,6 +1013,7 @@ function desenharGrafico(id, rotulos, valores, opcoes = {}) {
     },
     options: {
       maintainAspectRatio: false,
+      animation: animacaoDeEntrada(animar),
       indexAxis: horizontal ? "y" : "x",
       plugins: {
         legend: { display: false },
@@ -775,7 +1031,25 @@ function desenharGrafico(id, rotulos, valores, opcoes = {}) {
 
 function redesenharGraficos() {
   for (const [id, { rotulos, valores, opcoes }] of Object.entries(dadosGraficos)) {
-    desenharGrafico(id, rotulos, valores, opcoes);
+    desenharGrafico(id, rotulos, valores, opcoes, false);
+  }
+}
+
+// Cartões e gráficos entram juntos: os cartões sobem e aparecem (CSS, classe "entrando")
+// e as barras crescem do zero. Roda ao carregar o Painel e a cada vez que a aba é aberta.
+function animarPainel() {
+  const painel = document.querySelector("#aba-painel .painel");
+  painel.classList.remove("aguardando");
+  if (reduzirMovimento.matches) return;
+  painel.classList.remove("entrando");
+  void painel.offsetWidth; // reinicia a animação CSS
+  painel.classList.add("entrando");
+  for (const grafico of Object.values(graficos)) {
+    // A aba acabou de aparecer: o gráfico mede o espaço antes de animar.
+    grafico.options.animation = animacaoDeEntrada(true);
+    grafico.resize();
+    grafico.reset();
+    grafico.update();
   }
 }
 
@@ -795,12 +1069,12 @@ async function carregarPainel() {
       .order("data_assistido", { ascending: false })
       .order("registrado_em", { ascending: false })
       .limit(10),
-    carregarSeriesEmAndamento(),
   ]);
 
   const erro = geral.error || anos.error || generos.error || ultimos.error;
   if (erro) {
     abasCarregadas.delete("painel");
+    document.querySelector("#aba-painel .painel").classList.remove("aguardando");
     explicarErro("Não consegui carregar o painel", erro, false);
     return;
   }
@@ -816,7 +1090,7 @@ async function carregarPainel() {
   // O mais recente fica no topo do gráfico.
   const recentes = ultimos.data;
   desenharGrafico("grafico-ultimos",
-    recentes.map((f) => encurtar(f.titulo)),
+    recentes.map((f) => f.titulo),
     recentes.map((f) => f.nota),
     {
       horizontal: true,
@@ -833,9 +1107,47 @@ async function carregarPainel() {
     generos.data.map((linha) => linha.genero),
     generos.data.map((linha) => linha.filmes),
     { horizontal: true });
+
+  animarPainel();
 }
 
-// Séries em andamento (com botão para concluir)
+// =====================================================================
+// 7. Registrar: listas dos últimos registros
+// =====================================================================
+// Capa pequena ao lado do título: o título já está escrito ao lado, então a imagem
+// não precisa ser lida pelo leitor de tela.
+function capaDecorativa(caminho, titulo) {
+  const poster = criarPoster(caminho, titulo, "w92");
+  if (poster.tagName === "IMG") poster.alt = "";
+  return poster;
+}
+
+// capa: caminho da capa no TMDB; undefined = linha sem capa (listas da aba Registrar).
+function criarLinhaRegistro(titulo, detalhe, nota, data = "", capa) {
+  const item = criar("li", "linha-registro");
+  if (capa !== undefined) {
+    const moldura = criar("span", "capa-linha");
+    moldura.append(capaDecorativa(capa, titulo));
+    item.appendChild(moldura);
+  }
+  if (data !== null) item.appendChild(criar("span", "data", data));
+  const nome = criar("span", "nome", titulo);
+  if (detalhe) nome.appendChild(criar("small", "", detalhe));
+  const selo = nota === null || nota === undefined
+    ? criar("span", "nota pendente", "assistindo")
+    : criar("span", "nota", formatarNumero(nota));
+  item.append(nome, selo);
+  return item;
+}
+
+function periodoSerie(serie, comAno = true) {
+  if (serie.inicio && serie.fim) return `${formatarData(serie.inicio, comAno)} – ${formatarData(serie.fim, comAno)}`;
+  if (serie.inicio) return `desde ${formatarData(serie.inicio, comAno)}`;
+  if (serie.fim) return `até ${formatarData(serie.fim, comAno)}`;
+  return "sem data";
+}
+
+// Séries em andamento (aba Registrar, modo Série), com botão para concluir
 async function carregarSeriesEmAndamento() {
   const { data, error } = await banco
     .from("series")
@@ -914,29 +1226,7 @@ async function concluirSerie(serie, notaTexto, fim) {
 
   avisar(`${nomeSerie(serie)} foi concluída.`);
   marcarDesatualizado();
-  await carregarSeriesEmAndamento();
-}
-
-// =====================================================================
-// 7. Registrar: listas dos últimos registros
-// =====================================================================
-function criarLinhaRegistro(titulo, detalhe, nota, data = "") {
-  const item = criar("li", "linha-registro");
-  if (data !== null) item.appendChild(criar("span", "data", data));
-  const nome = criar("span", "nome", titulo);
-  if (detalhe) nome.appendChild(criar("small", "", detalhe));
-  const selo = nota === null || nota === undefined
-    ? criar("span", "nota pendente", "assistindo")
-    : criar("span", "nota", formatarNumero(nota));
-  item.append(nome, selo);
-  return item;
-}
-
-function periodoSerie(serie, comAno = true) {
-  if (serie.inicio && serie.fim) return `${formatarData(serie.inicio, comAno)} – ${formatarData(serie.fim, comAno)}`;
-  if (serie.inicio) return `desde ${formatarData(serie.inicio, comAno)}`;
-  if (serie.fim) return `até ${formatarData(serie.fim, comAno)}`;
-  return "sem data";
+  await Promise.all([carregarSeriesEmAndamento(), carregarUltimasSeries()]);
 }
 
 async function carregarUltimos() {
@@ -1008,6 +1298,9 @@ let dadosTmdb = {};
 let posterFilme = null;
 let esperaFilme;
 let ultimaBuscaFilme = 0;
+// Título e capa do filme escolhido em português e em inglês, e o idioma em uso.
+let versoesFilme = null;
+let idiomaFilme = "pt";
 
 function mostrarDica(idContainer, texto) {
   elemento(idContainer).replaceChildren(criar("p", "dica", texto));
@@ -1022,17 +1315,71 @@ function criarCandidato(candidato, aoClicar) {
   return botao;
 }
 
-function mostrarPrevia(id, poster, titulo, detalhe) {
+// extra: elemento mostrado à direita da prévia (a escolha do idioma do título).
+function mostrarPrevia(id, poster, titulo, detalhe, extra = null) {
   const previa = elemento(id);
-  const texto = criar("div", "", titulo);
+  const texto = criar("div", "previa-texto", titulo);
   if (detalhe) texto.appendChild(criar("small", "", detalhe));
-  previa.replaceChildren(criarPoster(poster, titulo, "w92"), texto);
+  previa.replaceChildren(criarPoster(poster, titulo, "w92"), texto, ...(extra ? [extra] : []));
   previa.hidden = false;
+}
+
+// ---------- Idioma do título (português ou inglês) ----------
+// A função "tmdb" devolve o título e a capa nos dois idiomas. A resposta da versão
+// antiga da função, sem o inglês, continua funcionando: fica só o português.
+function capaNoIdioma(item, idioma) {
+  if (!item) return null;
+  const portugues = item.poster_pt ?? item.poster ?? null;
+  return idioma === "en" ? item.poster_en ?? portugues : portugues;
+}
+
+function versoesDoTitulo(dados) {
+  const pt = { titulo: dados.titulo_pt ?? dados.titulo, poster: capaNoIdioma(dados, "pt") };
+  const en = dados.titulo_en ? { titulo: dados.titulo_en, poster: capaNoIdioma(dados, "en") } : null;
+  return { pt, en };
+}
+
+// A escolha só aparece quando o inglês muda alguma coisa (o título ou a capa).
+function temDuasVersoes(versoes) {
+  return Boolean(versoes?.en) && (versoes.en.titulo !== versoes.pt.titulo || versoes.en.poster !== versoes.pt.poster);
+}
+
+function criarEscolhaIdioma(idPrevia, atual, aoTrocar) {
+  const caixa = criar("div", "previa-idioma");
+  const rotulo = criar("span", "config-rotulo", "Título em");
+  const grupo = criar("div", "alternador");
+  grupo.setAttribute("role", "group");
+  grupo.setAttribute("aria-label", "Idioma do título e da capa");
+  for (const [idioma, nome] of [["pt", "Português"], ["en", "Inglês"]]) {
+    const botao = criarBotao(nome, () => {
+      if (idioma === atual) return;
+      aoTrocar(idioma);
+      // A prévia é recriada: o foco volta para o botão escolhido.
+      elemento(idPrevia).querySelector(`[data-idioma-titulo="${idioma}"]`)?.focus();
+    }, "");
+    botao.dataset.idiomaTitulo = idioma;
+    botao.setAttribute("aria-pressed", String(idioma === atual));
+    grupo.append(botao);
+  }
+  caixa.append(rotulo, grupo);
+  return caixa;
+}
+
+function aplicarIdiomaFilme(idioma) {
+  if (!versoesFilme) return;
+  idiomaFilme = idioma === "en" && versoesFilme.en ? "en" : "pt";
+  const versao = versoesFilme[idiomaFilme];
+  posterFilme = versao.poster;
+  elemento("titulo").value = versao.titulo;
+  mostrarPrevia("previa-filme", posterFilme, versao.titulo, versoesFilme.detalhe,
+    temDuasVersoes(versoesFilme) ? criarEscolhaIdioma("previa-filme", idiomaFilme, aplicarIdiomaFilme) : null);
 }
 
 function limparTmdb() {
   dadosTmdb = {};
   posterFilme = null;
+  versoesFilme = null;
+  idiomaFilme = "pt";
   elemento("candidatos").replaceChildren();
   elemento("generos-tmdb").replaceChildren();
   elemento("previa-filme").hidden = true;
@@ -1063,12 +1410,13 @@ async function buscarNoTmdb() {
     return;
   }
 
+  // Cada candidato já vem no idioma em que o título foi digitado.
   elemento("candidatos").replaceChildren(
-    ...data.candidatos.map((c) => criarCandidato(c, () => escolherFilme(c.id)))
+    ...data.candidatos.map((c) => criarCandidato(c, () => escolherFilme(c.id, c.idioma)))
   );
 }
 
-async function escolherFilme(id) {
+async function escolherFilme(id, idioma = "pt") {
   clearTimeout(esperaFilme);
   ultimaBuscaFilme++;
   const { data, error } = await banco.functions.invoke("tmdb", { body: { id } });
@@ -1080,12 +1428,11 @@ async function escolherFilme(id) {
 
   limparTmdb();
   dadosTmdb = { tmdb_id: data.tmdb_id, tmdb_generos: data.generos, nota_tmdb: data.nota_tmdb };
-  posterFilme = data.poster ?? null;
+  versoesFilme = { ...versoesDoTitulo(data), detalhe: data.ano_lancamento ? String(data.ano_lancamento) : "" };
 
-  elemento("titulo").value = data.titulo;
   elemento("minutos").value = data.minutos ?? "";
   elemento("lancamento").value = data.ano_lancamento ?? "";
-  mostrarPrevia("previa-filme", posterFilme, data.titulo, data.ano_lancamento ? String(data.ano_lancamento) : "");
+  aplicarIdiomaFilme(idioma);
 
   elemento("generos-tmdb").replaceChildren(
     ...data.generos.map((genero) => criarBotao(genero, () => { elemento("genero").value = genero; }, ""))
@@ -1151,6 +1498,9 @@ let posterSerie = null;
 let temporadasTmdb = [];
 let esperaSerie;
 let ultimaBuscaSerie = 0;
+// Título e capa da série em português e em inglês, e o idioma em uso.
+let versoesSerie = null;
+let idiomaSerie = "pt";
 
 // Aceita o formato antigo digitado à mão: "Invencível S2".
 function separarTemporada(texto) {
@@ -1170,9 +1520,10 @@ function lerTemporada() {
   return Number.isInteger(valor) && valor > 0 ? valor : null;
 }
 
+// Capa da temporada no idioma escolhido; sem ela, a capa da série.
 function posterDaTemporada() {
   const temporada = temporadasTmdb.find((t) => t.numero === lerTemporada());
-  return temporada?.poster || posterSerie;
+  return capaNoIdioma(temporada, idiomaSerie) || posterSerie;
 }
 
 function atualizarPreviaSerie() {
@@ -1182,13 +1533,28 @@ function atualizarPreviaSerie() {
   const detalhe = temporada
     ? [temporada.nome, temporada.ano, temporada.episodios ? `${temporada.episodios} episódios` : null].filter(Boolean).join(" · ")
     : "";
-  mostrarPrevia("previa-serie", posterDaTemporada(), titulo, detalhe);
+  const capasDiferentes = temporadasTmdb.some((t) => capaNoIdioma(t, "en") !== capaNoIdioma(t, "pt"));
+  const escolha = temDuasVersoes(versoesSerie) || (versoesSerie?.en && capasDiferentes)
+    ? criarEscolhaIdioma("previa-serie", idiomaSerie, aplicarIdiomaSerie)
+    : null;
+  mostrarPrevia("previa-serie", posterDaTemporada(), titulo, detalhe, escolha);
+}
+
+function aplicarIdiomaSerie(idioma) {
+  if (!versoesSerie) return;
+  idiomaSerie = idioma === "en" && versoesSerie.en ? "en" : "pt";
+  const versao = versoesSerie[idiomaSerie];
+  posterSerie = versao.poster;
+  elemento("serie-titulo").value = versao.titulo;
+  atualizarPreviaSerie();
 }
 
 function limparTmdbSerie() {
   dadosTmdbSerie = {};
   posterSerie = null;
   temporadasTmdb = [];
+  versoesSerie = null;
+  idiomaSerie = "pt";
   elemento("candidatos-serie").replaceChildren();
   elemento("generos-tmdb-serie").replaceChildren();
   elemento("previa-serie").hidden = true;
@@ -1221,12 +1587,13 @@ async function buscarSerieNoTmdb() {
     return;
   }
 
+  // Cada candidato já vem no idioma em que o título foi digitado.
   elemento("candidatos-serie").replaceChildren(
-    ...data.candidatos.map((c) => criarCandidato(c, () => escolherSerie(c.id, temporada)))
+    ...data.candidatos.map((c) => criarCandidato(c, () => escolherSerie(c.id, temporada, c.idioma)))
   );
 }
 
-async function escolherSerie(id, temporadaDigitada) {
+async function escolherSerie(id, temporadaDigitada, idioma = "pt") {
   clearTimeout(esperaSerie);
   ultimaBuscaSerie++;
   const { data, error } = await banco.functions.invoke("tmdb", { body: { tipo: "serie", id } });
@@ -1238,9 +1605,11 @@ async function escolherSerie(id, temporadaDigitada) {
 
   limparTmdbSerie();
   dadosTmdbSerie = { tmdb_id: data.tmdb_id, tmdb_generos: data.generos, nota_tmdb: data.nota_tmdb };
-  posterSerie = data.poster ?? null;
+  versoesSerie = versoesDoTitulo(data);
+  idiomaSerie = idioma === "en" && versoesSerie.en ? "en" : "pt";
+  posterSerie = versoesSerie[idiomaSerie].poster;
   temporadasTmdb = Array.isArray(data.lista_temporadas) ? data.lista_temporadas : [];
-  elemento("serie-titulo").value = data.titulo;
+  elemento("serie-titulo").value = versoesSerie[idiomaSerie].titulo;
 
   if (temporadasTmdb.length > 0) {
     const lista = elemento("serie-temporada-lista");
@@ -1322,6 +1691,7 @@ elemento("form-serie").addEventListener("submit", async (evento) => {
   marcarDesatualizado();
   await Promise.all([
     carregarUltimasSeries(),
+    carregarSeriesEmAndamento(),
     preencherSugestoes("genero", "generos"),
     preencherSugestoes("plataforma", "plataformas"),
   ]);
@@ -1385,12 +1755,14 @@ async function escolherAno(ano) {
     return;
   }
 
+  // Filmes: "*" porque a capa antiga só é salva quando o registro tem a coluna id
+  // (ver completarCapas); assim a lista funciona com ou sem ela.
   const consulta = estadoAno.tipo === "filme"
     ? banco.from("filmes")
-      .select("titulo, nota, data_assistido, genero, minutos, plataforma")
+      .select("*")
       .eq("ano_assistido", ano)
     : banco.from("series")
-      .select("titulo, temporada, nota, inicio, fim, status, genero, plataforma")
+      .select("id, titulo, temporada, nota, inicio, fim, status, genero, plataforma, poster, tmdb_id")
       .eq("ano_referencia", ano);
 
   const minhaConsulta = ++estadoAno.consulta;
@@ -1407,6 +1779,108 @@ async function escolherAno(ano) {
   estadoAno.registros = data;
   preencherFiltros();
   mostrarListaAno();
+  completarCapas(estadoAno.tipo, data);
+}
+
+// ---------- Capas que faltam (registros antigos) ----------
+// Registros feitos antes das capas não têm a imagem. A função "tmdb" procura cada uma
+// (pelo tmdb_id ou, sem ele, só quando título e ano batem com um único resultado) e a capa
+// encontrada é salva no registro. Quem não teve capa encontrada só é procurado de novo
+// depois de 30 dias, para não repetir a busca toda vez que o ano é aberto.
+const CAPAS_TENTADAS = "capas-tentadas";
+const DIAS_ATE_TENTAR_DE_NOVO = 30;
+const PEDIDOS_POR_VEZ = 25;
+const capasEmBusca = new Set();
+
+function chaveCapa(tipo, registro) {
+  const identificador = registro.id ?? `${registro.titulo}|${registro.data_assistido ?? registro.inicio ?? ""}|${registro.temporada ?? ""}`;
+  return `${tipo}:${identificador}`;
+}
+
+function lerCapasTentadas() {
+  try {
+    const salvo = JSON.parse(localStorage.getItem(CAPAS_TENTADAS) ?? "{}");
+    return salvo && typeof salvo === "object" ? salvo : {};
+  } catch {
+    return {};
+  }
+}
+
+function guardarCapasTentadas(chaves) {
+  const tentadas = lerCapasTentadas();
+  const limite = Date.now() - DIAS_ATE_TENTAR_DE_NOVO * 86_400_000;
+  // Aproveita para esquecer as tentativas vencidas.
+  for (const [chave, quando] of Object.entries(tentadas)) {
+    if (!(quando > limite)) delete tentadas[chave];
+  }
+  for (const chave of chaves) tentadas[chave] = Date.now();
+  try {
+    localStorage.setItem(CAPAS_TENTADAS, JSON.stringify(tentadas));
+  } catch {
+    // Sem espaço no navegador: a busca só será repetida da próxima vez.
+  }
+}
+
+async function completarCapas(tipo, registros) {
+  const tentadas = lerCapasTentadas();
+  const limite = Date.now() - DIAS_ATE_TENTAR_DE_NOVO * 86_400_000;
+  const pendentes = registros.filter((registro) => {
+    const chave = chaveCapa(tipo, registro);
+    return !urlPoster(registro.poster) && registro.titulo && !capasEmBusca.has(chave) && !(tentadas[chave] > limite);
+  });
+  if (pendentes.length === 0) return;
+
+  const tabela = tipo === "filme" ? "filmes" : "series";
+  for (const registro of pendentes) capasEmBusca.add(chaveCapa(tipo, registro));
+
+  try {
+    for (let inicio = 0; inicio < pendentes.length; inicio += PEDIDOS_POR_VEZ) {
+      const lote = pendentes.slice(inicio, inicio + PEDIDOS_POR_VEZ);
+      const porChave = new Map(lote.map((registro) => [chaveCapa(tipo, registro), registro]));
+      const pedidos = lote.map((registro) => ({
+        chave: chaveCapa(tipo, registro),
+        tipo,
+        tmdb_id: registro.tmdb_id ?? null,
+        titulo: registro.titulo,
+        ano: tipo === "filme" ? registro.ano_lancamento ?? null : null,
+        temporada: tipo === "serie" ? registro.temporada ?? null : null,
+      }));
+
+      const { data, error } = await banco.functions.invoke("tmdb", { body: { capas: pedidos } });
+      // Sem a versão nova da função (ou com falha), as capas ficam para a próxima vez.
+      if (error || !Array.isArray(data?.capas)) return;
+
+      const semCapa = [];
+      const salvar = [];
+      for (const { chave, poster } of data.capas) {
+        const registro = porChave.get(chave);
+        if (!registro) continue;
+        if (!urlPoster(poster)) {
+          semCapa.push(chave);
+          continue;
+        }
+        registro.poster = poster;
+        trocarCapaNaLista(chave, registro);
+        if (registro.id !== undefined && registro.id !== null) {
+          salvar.push(banco.from(tabela).update({ poster }).eq("id", registro.id));
+        }
+      }
+      guardarCapasTentadas(semCapa);
+      // A capa já aparece na tela; se não der para salvar agora, ela é procurada de novo depois.
+      await Promise.all(salvar);
+    }
+  } finally {
+    for (const registro of pendentes) capasEmBusca.delete(chaveCapa(tipo, registro));
+  }
+}
+
+function trocarCapaNaLista(chave, registro) {
+  const linha = document.querySelector(`#lista-ano [data-capa="${CSS.escape(chave)}"]`);
+  const moldura = linha?.querySelector(".capa-linha");
+  if (!moldura) return;
+  const poster = capaDecorativa(registro.poster, registro.titulo);
+  poster.classList.add("surgindo");
+  moldura.replaceChildren(poster);
 }
 
 function preencherSelect(id, rotuloTodos, valores) {
@@ -1489,12 +1963,18 @@ function mostrarListaAno() {
 
   ol.replaceChildren(...lista.map((r) => {
     const detalhe = [r.genero, r.plataforma].filter(Boolean).join(" · ");
+    // Capa inválida ou ausente vira um bloco vazio do mesmo tamanho (ver criarPoster).
+    const capa = urlPoster(r.poster) ? r.poster : null;
+    let linha;
     if (filme) {
-      return criarLinhaRegistro(r.titulo, detalhe, r.nota, r.data_assistido ? formatarData(r.data_assistido, false) : "–");
+      linha = criarLinhaRegistro(r.titulo, detalhe, r.nota, r.data_assistido ? formatarData(r.data_assistido, false) : "–", capa);
+    } else {
+      const periodo = periodoSerie(r, false);
+      const andamento = r.status === "Em andamento";
+      linha = criarLinhaRegistro(nomeSerie(r), [periodo, detalhe].filter(Boolean).join(" · "), andamento ? null : r.nota, null, capa);
     }
-    const periodo = periodoSerie(r, false);
-    const andamento = r.status === "Em andamento";
-    return criarLinhaRegistro(nomeSerie(r), [periodo, detalhe].filter(Boolean).join(" · "), andamento ? null : r.nota, null);
+    linha.dataset.capa = chaveCapa(estadoAno.tipo, r);
+    return linha;
   }));
 }
 
