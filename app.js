@@ -2504,7 +2504,9 @@ async function mostrarCategoria(chave) {
     ? "Cada livro foi conferido em fontes públicas na data indicada; os links estão em “Fontes”."
     : "";
   if (livros.length === 0) {
-    lista.replaceChildren(criar("li", "vazio", "Nenhum livro nesta categoria ainda."));
+    lista.replaceChildren(criar("li", "vazio", curados().length === 0
+      ? "A lista de livros recomendados não foi carregada. Confira se o arquivo livros-curados.js foi publicado junto com o site."
+      : "Nenhum livro nesta categoria ainda."));
     return;
   }
   lista.replaceChildren(...livros.map(criarLivroCurado));
