@@ -1,37 +1,44 @@
 /* =====================================================================
-   Cores
-   Claro: tons de café (#291C0E, #6E473B, #A78D78, #BEB5A9, #E1D4C2)
-   Escuro: tons de azul (#2078CF, #0E4EB2, #011F65, #020C47, #000521)
+   Cores: Catppuccin (https://catppuccin.com/palette, licença MIT)
+   Claro = Latte, escuro = Mocha. Os dois modos usam os mesmos papéis:
+   fundo = mantle, cartões = base, texto = text, destaque = mauve, gráficos = blue.
+   Valores conferidos no palette.json oficial (github.com/catppuccin/palette).
+   Contraste (WCAG) do texto sobre o fundo: 6,6:1 no claro e 12,1:1 no escuro.
+   Derivados (não fazem parte da paleta oficial):
+   - acento do claro #7c3dd4 = 80% mauve + 20% text: o mauve puro (#8839ef) fica em
+     4,45:1 sobre o fundo, abaixo do mínimo de 4,5:1 para texto;
+   - hover dos botões: 80% mauve + 20% preto (claro) ou branco (escuro);
+   - fundo dos alertas: 14% (claro) ou 12% (escuro) de yellow sobre o base.
    ===================================================================== */
 :root {
   color-scheme: light;
 
-  --cor-fundo: #f6f1ea;
-  --cor-superficie: #fffcf8;
-  --cor-destaque: #ede3d6;
-  --cor-campo: #fffcf8;
+  --cor-fundo: #e6e9ef;
+  --cor-superficie: #eff1f5;
+  --cor-destaque: #dce0e8;
+  --cor-campo: #eff1f5;
 
-  --cor-texto: #291c0e;
-  --cor-texto-suave: #75604f;
+  --cor-texto: #4c4f69;
+  --cor-texto-suave: #5c5f77;
 
-  --cor-principal: #6e473b;
-  --cor-principal-hover: #57382e;
-  --cor-texto-botao: #fffcf8;
-  --cor-acento: #6e473b;
+  --cor-principal: #8839ef;
+  --cor-principal-hover: #6d2ebf;
+  --cor-texto-botao: #eff1f5;
+  --cor-acento: #7c3dd4;
 
-  --cor-borda: #e1d4c2;
-  --cor-linha: #ece3d7;
-  --cor-chip: #f1e9de;
-  --cor-chip-ativo: #6e473b;
-  --cor-texto-chip-ativo: #fffcf8;
+  --cor-borda: #ccd0da;
+  --cor-linha: #dce0e8;
+  --cor-chip: #dce0e8;
+  --cor-chip-ativo: #8839ef;
+  --cor-texto-chip-ativo: #eff1f5;
 
-  --cor-grafico: #a78d78;
-  --cor-grafico-destaque: #6e473b;
+  --cor-grafico: #1e66f5;
+  --cor-grafico-destaque: #8839ef;
 
-  --cor-alerta-fundo: #f6e7d0;
-  --cor-alerta-borda: #c9a77a;
+  --cor-alerta-fundo: #ede3d7;
+  --cor-alerta-borda: #df8e1d;
 
-  --sombra: 0 1px 2px rgb(41 28 14 / 5%), 0 6px 20px rgb(41 28 14 / 5%);
+  --sombra: 0 1px 2px rgb(76 79 105 / 6%), 0 6px 20px rgb(76 79 105 / 8%);
 
   --fonte-texto: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
   --fonte-titulo: Georgia, "Times New Roman", serif;
@@ -42,30 +49,30 @@
 :root[data-tema="escuro"] {
   color-scheme: dark;
 
-  --cor-fundo: #000521;
-  --cor-superficie: #020c47;
-  --cor-destaque: #011f65;
-  --cor-campo: #000521;
+  --cor-fundo: #181825;
+  --cor-superficie: #1e1e2e;
+  --cor-destaque: #313244;
+  --cor-campo: #181825;
 
-  --cor-texto: #e8eefb;
-  --cor-texto-suave: #9fb3da;
+  --cor-texto: #cdd6f4;
+  --cor-texto-suave: #a6adc8;
 
-  --cor-principal: #2078cf;
-  --cor-principal-hover: #0e4eb2;
-  --cor-texto-botao: #ffffff;
-  --cor-acento: #6aaef0;
+  --cor-principal: #cba6f7;
+  --cor-principal-hover: #d5b8f9;
+  --cor-texto-botao: #11111b;
+  --cor-acento: #cba6f7;
 
-  --cor-borda: #11307a;
-  --cor-linha: #0c1e5c;
-  --cor-chip: #011f65;
-  --cor-chip-ativo: #2078cf;
-  --cor-texto-chip-ativo: #ffffff;
+  --cor-borda: #45475a;
+  --cor-linha: #313244;
+  --cor-chip: #313244;
+  --cor-chip-ativo: #cba6f7;
+  --cor-texto-chip-ativo: #11111b;
 
-  --cor-grafico: #2078cf;
-  --cor-grafico-destaque: #6aaef0;
+  --cor-grafico: #89b4fa;
+  --cor-grafico-destaque: #cba6f7;
 
-  --cor-alerta-fundo: #011f65;
-  --cor-alerta-borda: #2078cf;
+  --cor-alerta-fundo: #38363d;
+  --cor-alerta-borda: #f9e2af;
 
   --sombra: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
 }
@@ -787,6 +794,7 @@ legend {
 
 .alternador button {
   padding: 6px 16px;
+  white-space: nowrap;
   color: var(--cor-texto-suave);
   background: transparent;
   font-weight: 500;
@@ -1714,6 +1722,430 @@ legend {
 }
 
 /* =====================================================================
+   Resenhas
+   ===================================================================== */
+.opcional {
+  color: var(--cor-texto-suave);
+  font-weight: 400;
+}
+
+/* "Resenha (opcional)" numa linha só (os rótulos do formulário são em grade) */
+.formulario .campo-resenha > label {
+  display: block;
+}
+
+.resenha-rodape {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+/* Caixa de marcar ("Contém spoiler"): o texto ao lado, e não embaixo */
+.formulario label.marcar,
+.marcar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.marcar input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--cor-principal);
+  cursor: pointer;
+}
+
+.marcar input:focus {
+  box-shadow: none;
+}
+
+/* A regra geral "input:focus { outline: none }" tiraria o foco visível da caixa de marcar. */
+.marcar input:focus-visible {
+  outline: 2px solid var(--cor-acento);
+  outline-offset: 2px;
+}
+
+.resenha-rodape .dica {
+  margin-left: auto;
+  font-weight: 400;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dica-lista {
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+
+/* Por ano: cada linha é um botão que abre a resenha */
+.lista-ano > li.item-ano {
+  padding: 2px 0;
+}
+
+.linha-abrir {
+  width: 100%;
+  padding: 8px;
+  color: inherit;
+  font-weight: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--raio-pequeno);
+}
+
+.linha-abrir:hover {
+  background: var(--cor-chip);
+}
+
+.linha-abrir:hover .nota {
+  background: var(--cor-superficie);
+}
+
+.selo-resenha {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 7px;
+  vertical-align: 1px;
+  line-height: 1.5;
+  color: var(--cor-acento);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Diálogo da resenha */
+.dialogo-resenha {
+  width: min(640px, calc(100% - 24px));
+}
+
+.resenha-corpo {
+  display: grid;
+  gap: 18px;
+  padding: 24px 20px;
+}
+
+.resenha-cabeca {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  /* espaço para o botão de fechar */
+  padding-right: 40px;
+}
+
+.resenha-capa {
+  flex: none;
+  width: 64px;
+}
+
+.resenha-capa .poster {
+  width: 100%;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
+}
+
+.resenha-titulos {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.resenha-titulos h2 {
+  font-family: var(--fonte-titulo);
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.resenha-leitura {
+  display: grid;
+  gap: 14px;
+}
+
+.resenha-texto {
+  max-width: 65ch;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.resenha-texto:focus {
+  outline: none;
+}
+
+.resenha-aviso-spoiler {
+  padding: 16px;
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  background: var(--cor-alerta-fundo);
+  border: 1px solid var(--cor-alerta-borda);
+  border-radius: var(--raio-pequeno);
+}
+
+.dialogo-resenha textarea {
+  min-height: 220px;
+  line-height: 1.6;
+}
+
+/* =====================================================================
+   Livros
+   ===================================================================== */
+.categorias-livros {
+  margin-bottom: 6px;
+}
+
+.descricao-categoria {
+  margin-bottom: 14px;
+}
+
+.livros {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 16px;
+}
+
+.livros > .vazio,
+.livros > .falha-feed {
+  grid-column: 1 / -1;
+}
+
+.livro {
+  min-width: 0;
+  display: flex;
+  gap: 14px;
+  padding: 14px;
+  background: var(--cor-fundo);
+  border: 1px solid var(--cor-linha);
+  border-radius: var(--raio);
+}
+
+.livro-capa {
+  position: relative;
+  flex: none;
+  width: 84px;
+}
+
+.livro-capa .poster {
+  width: 100%;
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+
+.livro-capa .poster-vazio {
+  box-shadow: none;
+}
+
+.selo-capa-filme {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 4px;
+  color: #fff;
+  background: rgb(0 0 0 / 68%);
+  border-radius: 999px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.livro-texto {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  align-content: start;
+}
+
+.livro-texto h3.livro-titulo {
+  color: var(--cor-texto);
+  font-family: var(--fonte-titulo);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.livro-autores {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.livro-original,
+.livro-detalhe,
+.livro-filme,
+.livro-edicao,
+.livro-confirmacao {
+  color: var(--cor-texto-suave);
+  font-size: 13px;
+}
+
+.livro-filme {
+  color: var(--cor-texto);
+}
+
+.livro-confirmacao {
+  color: var(--cor-acento);
+  font-weight: 600;
+}
+
+.livro-confirmacao.pendente {
+  color: var(--cor-texto-suave);
+  font-weight: 400;
+}
+
+.livro-sobre {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.livro-acoes {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+button.botao-pequeno {
+  padding: 5px 14px;
+  font-size: 14px;
+}
+
+.link-pequeno {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.selo-estante {
+  padding: 3px 10px;
+  color: var(--cor-texto-chip-ativo);
+  background: var(--cor-chip-ativo);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.livro-fontes {
+  font-size: 13px;
+  color: var(--cor-texto-suave);
+}
+
+.livro-fontes summary {
+  cursor: pointer;
+}
+
+.livro-fontes ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.livro.esqueleto .poster {
+  width: 84px;
+}
+
+.livro.esqueleto .linha {
+  flex: 1;
+  align-self: start;
+  margin-top: 6px;
+}
+
+.nota-livros:not(:empty) {
+  margin-top: 14px;
+}
+
+/* Estante */
+.item-estante {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.item-estante .nome {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: grid;
+}
+
+.item-estante .nome small {
+  color: var(--cor-texto-suave);
+  font-size: 13px;
+}
+
+.titulo-estante {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+a.titulo-estante {
+  color: inherit;
+}
+
+.controles-estante {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.controles-estante select {
+  width: auto;
+  padding: 6px 10px;
+}
+
+.controles-estante input {
+  width: 84px;
+  padding: 6px 10px;
+}
+
+.controles-estante input[type="date"] {
+  width: auto;
+}
+
+/* Título que recebe o foco por código (depois de remover um livro, por exemplo) */
+h2[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.busca-livro {
+  margin-top: 16px;
+  padding-top: 16px;
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--cor-linha);
+}
+
+.busca-livro label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.resultados-livro {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.opcoes button.candidato-livro {
+  font-weight: 400;
+}
+
+.candidato-livro .poster {
+  flex: none;
+  width: 32px;
+  border-radius: 4px;
+}
+
+/* =====================================================================
    Login, alertas, aviso e rodapé
    ===================================================================== */
 .login {
@@ -1834,9 +2266,21 @@ legend {
   .generos-perfil {
     grid-template-columns: 1fr 1fr;
   }
+
+  .resenha-capa {
+    width: 80px;
+  }
+
+  .resenha-corpo {
+    padding: 28px;
+  }
 }
 
 @media (min-width: 900px) {
+  .livros {
+    grid-template-columns: 1fr 1fr;
+  }
+
   .topo-interno {
     flex-wrap: nowrap;
     gap: 8px 24px;
@@ -1849,6 +2293,11 @@ legend {
 
   .kpis {
     grid-template-columns: repeat(4, 1fr);
+  }
+
+  /* Por ano: a busca encolhe para os seis filtros caberem numa linha */
+  .filtros input {
+    flex: 1 1 150px;
   }
 
   .grade-registro {
@@ -1938,6 +2387,19 @@ legend {
 @media (max-width: 420px) {
   .linha-2 {
     grid-template-columns: 1fr;
+  }
+
+  /* Seis abas: menos espaço entre elas para caberem na largura do celular */
+  .abas {
+    gap: 2px;
+  }
+
+  .abas a {
+    padding: 6px 9px;
+  }
+
+  .cartao-cabeca .alternador button {
+    padding: 6px 11px;
   }
 
   .andamento {

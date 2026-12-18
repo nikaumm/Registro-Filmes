@@ -17,7 +17,7 @@ para aprender SQL, APIs e desenvolvimento web na prática.
 ## Funcionalidades
 
 - Login com e-mail e senha (cadastro público desativado)
-- Navegação em abas: **Feed** (página inicial), **Painel**, **Registrar** e **Por ano**
+- Navegação em abas: **Feed** (página inicial), **Painel**, **Registrar**, **Por ano** e **Livros**
 - Aba **Feed**, ordenada por relevância:
   - **Notícias** de cinema dos últimos dias (g1, CinePOP, Cinema com Rapadura, Variety, Deadline e
     The Hollywood Reporter), com filtro de idioma e ordem por relevância ou data. A mais relevante
@@ -37,6 +37,11 @@ para aprender SQL, APIs e desenvolvimento web na prática.
   em português)
 - Séries registradas **por temporada**: escolho a série no TMDB e a temporada numa lista
   (com ano, episódios e a capa da temporada), e dou nota para cada temporada
+- **Resenhas**: cada filme visto (e cada temporada de série) pode ter uma resenha em texto, de até 5000
+  caracteres. Dá para escrever ao registrar ou depois, clicando no registro na aba Por ano, onde a
+  resenha é lida, editada ou apagada. A opção "Contém spoiler" esconde o texto até eu clicar em
+  "Mostrar a resenha". Os registros com resenha têm um selo, e há um filtro "Só com resenha";
+  um texto não salvo fica guardado como rascunho no navegador até eu salvar ou descartar
 - Séries "em andamento", listadas na aba Registrar (modo Série, abaixo do formulário),
   que concluo depois, com nota e data de fim
 - **Painel** com os indicadores numa coluna à esquerda e os gráficos (Chart.js) ocupando o resto
@@ -45,15 +50,27 @@ para aprender SQL, APIs e desenvolvimento web na prática.
 - Aba **Por ano**: lista de filmes ou séries de cada ano, com a capa de cada um, troca de ano, busca
   e filtros (gênero, plataforma, nota mínima e ordenação) e um resumo (quantidade, nota média, horas).
   Registros antigos sem capa têm a capa procurada no TMDB e salva no registro
+- Aba **Livros**: recomendações de livros sobre cinema por categoria (Estudo do cinema, Entretenimento,
+  Base dos próximos lançamentos, Roteiro e técnica, Bastidores e biografias, Cinema brasileiro e
+  Clássicos adaptados) e a **minha estante** (quero ler, lendo, lido, com nota e data de leitura),
+  com busca para adicionar outros livros
+  - As recomendações curadas ficam em [`livros-curados.js`](livros-curados.js). Cada livro foi conferido em
+    fontes públicas (Open Library, catálogos e páginas de editoras), com o link de cada fonte e a data da
+    verificação, e a edição brasileira aparece quando existe
+  - "Base dos próximos lançamentos" é montada na hora: são as estreias dos próximos 6 meses no Brasil
+    que o TMDB marca como baseadas em livro (veja abaixo como o livro é confirmado)
 - Aba **Perfil**: nome, descrição, gêneros favoritos (escolhidos por mim e os mais vistos)
   e uma vitrine de filmes e séries favoritos com as capas do TMDB, no idioma em que o título foi digitado
-- Modo claro (tons de café) e modo escuro (tons de azul), ou automático (segue o aparelho), com layout responsivo
+- Modo claro e escuro com a paleta [Catppuccin](https://catppuccin.com/palette/) (Latte no claro, Mocha no
+  escuro), ou automático (segue o aparelho), com layout responsivo. Os dois modos usam os mesmos papéis de cor
+  (fundo, cartões, texto, destaque em malva e gráficos em azul) e o texto tem contraste WCAG AA (mínimo 4,5:1)
 - Aviso quando o banco está pausado (o plano gratuito do Supabase pausa após 7 dias sem uso)
 
 ## Tecnologias
 
 HTML, CSS, JavaScript · Supabase (PostgreSQL, Auth, Edge Functions em Deno) ·
-API do TMDB · Chart.js · GitHub Pages · Python/pandas (migração dos dados da planilha)
+API do TMDB · Open Library · Google Books · Wikidata · Chart.js · GitHub Pages ·
+Python/pandas (migração dos dados da planilha)
 
 ## Arquitetura
 
@@ -61,9 +78,12 @@ API do TMDB · Chart.js · GitHub Pages · Python/pandas (migração dos dados d
 Navegador (GitHub Pages) ──► Supabase Auth + PostgreSQL (com RLS)
                          ├─► Edge Function "tmdb" ──► API do TMDB (busca, detalhes e capas
                          │                            em português e em inglês)
-                         └─► Edge Function "feed" ──► API do TMDB (listas de filmes)
-                                                  ├─► RSS dos sites de notícias
-                                                  └─► página da notícia (texto para ler no Feed)
+                         ├─► Edge Function "feed" ──► API do TMDB (listas de filmes)
+                         │                        ├─► RSS dos sites de notícias
+                         │                        └─► página da notícia (texto para ler no Feed)
+                         └─► Edge Function "livros" ─► Google Books (com chave) ou Open Library (busca)
+                                                   ├─► API do TMDB (estreias baseadas em livro)
+                                                   └─► Wikidata (obra em que o filme se baseia)
 ```
 
 ### Como o idioma do título é escolhido
@@ -104,6 +124,29 @@ usam o texto completo que vem no próprio RSS; nos outros, aparece o resumo com 
     em alta no TMDB.
   - Os filmes e pessoas citados aparecem como etiquetas na notícia.
 
+### Como a aba Livros confirma o livro de um filme
+
+O TMDB marca os filmes baseados em livro com palavras-chave ("based on novel or book", "based on short story",
+"based on children's book", "based on young adult novel" e "based on graphic novel"), mas não diz **qual** é o
+livro. A função `livros` busca as estreias dos próximos 6 meses com essas palavras-chave, confere o nome da
+palavra-chave em cada filme e só mostra o título do livro quando ele é confirmado:
+
+1. **Wikidata:** o filme (pelo id do TMDB, propriedade P4947) aponta para a obra em que se baseia (P144), e a
+   obra tem autor (P50) e título. Quando o filme aponta para mais de uma obra (*Wicked* aponta para o musical
+   e para *O Mágico de Oz*), vale só a que tem o mesmo título do filme; se nenhuma tiver, a Wikidata não
+   confirma. O "título original" vem da propriedade P1476.
+2. **TMDB + Open Library:** o TMDB diz quem escreveu a obra (equipe com cargo "Novel", "Book", "Author",
+   "Short Story" ou "Graphic Novel"), e a Open Library tem um livro desse autor com exatamente o mesmo título
+   original do filme.
+3. **TMDB + Google Books** (só com a chave do Google): existe uma edição em português com o título do filme
+   no Brasil e o mesmo autor.
+
+Sem confirmação, o filme aparece como "livro não confirmado", com o autor quando o TMDB o informa. Nada é
+preenchido por palpite. Em dezembro de 2026, a Wikidata tinha a obra de origem de só 8 dos 115 filmes com
+estreia nos 6 meses seguintes, por isso os outros caminhos são importantes. A busca tem um prazo de 30
+segundos: se as fontes de livros demorarem, os filmes que faltam voltam sem conferir, o site avisa, e o
+resultado fica guardado por só 30 minutos (o normal são 12 horas).
+
 ### Limitação: sessões por cinema
 
 Não existe uma API pública e gratuita com as sessões de cada cinema do Brasil. A Ingresso.com só
@@ -116,14 +159,16 @@ adaptar a função `feed`.
 ## Segurança
 
 - **Row Level Security:** cada linha só pode ser lida ou alterada pelo próprio dono (`auth.uid()`),
-  inclusive nas tabelas novas `perfil` e `favoritos`.
+  inclusive nas tabelas `perfil`, `favoritos` e `livros`.
 - As views de KPI usam `security_invoker`, então também respeitam o RLS.
 - A chave `sb_publishable` no `app.js` é pública por natureza. Sem login, ela não dá acesso a dados.
 - O token do TMDB fica guardado como secret das Edge Functions e nunca vai para o navegador.
-  As duas funções só atendem usuários logados e não devolvem detalhes técnicos de erro.
+  As três funções só atendem usuários logados e não devolvem detalhes técnicos de erro.
+  A chave do Google Books também é um secret e vai no cabeçalho das consultas, não no endereço.
 - **Content Security Policy** no `index.html`: o navegador só executa scripts do próprio site e do
   jsDelivr, só conecta ao Supabase do projeto e só carrega imagens do TMDB e das fotos de notícias
-  de quatro domínios fixos (g1, Cinema com Rapadura, Variety e Deadline).
+  de quatro domínios fixos (g1, Cinema com Rapadura, Variety e Deadline), além das capas de livros
+  da Open Library (que redireciona para o Internet Archive, `archive.org`) e do Google Books.
 - Os sites de notícias são lidos pela Edge Function `feed`, e não pelo navegador. A função aceita
   só links `https` e só usa fotos dos domínios permitidos para cada fonte. Os links de notícias abrem
   em nova aba, sem repassar de onde veio o clique (`noopener noreferrer`).
@@ -132,25 +177,36 @@ adaptar a função `feed`.
   (no máximo 4), para de ler páginas acima de 6 MB e descarta scripts antes de analisar o HTML.
   O texto chega ao navegador como texto puro e entra na página com `textContent`.
 - **Subresource Integrity** nos scripts do CDN: se o arquivo for alterado, o navegador não o executa.
-- Todo texto vindo do banco ou do TMDB entra na página com `textContent`, nunca como HTML.
+- Todo texto vindo do banco ou do TMDB entra na página com `textContent`, nunca como HTML. As resenhas são
+  texto puro (as quebras de linha são mantidas pelo CSS).
+- A função `livros` só consulta a Open Library, a Wikidata, o Google Books e o TMDB, com endereços fixos.
+  As consultas levam só o termo buscado ou ids públicos de filmes. As capas de livros só são aceitas desses
+  dois domínios, no site e no banco (`check` na tabela `livros`).
 - Ao sair, a página é recarregada para não deixar dados pessoais na tela.
 - Arquivos com dados pessoais (CSV) e scripts locais estão no `.gitignore`.
 
 ## Banco de dados
 
-Tabelas `filmes`, `series` (com a coluna `temporada`), `perfil` e `favoritos`, e views de KPI
+Tabelas `filmes` e `series` (com `temporada` e as colunas da resenha: `resenha`, `resenha_spoiler` e
+`resenha_em`), `perfil`, `favoritos` e `livros` (a estante), e views de KPI
 (`kpi_geral`, `kpi_ano`, `kpi_mes`, `kpi_genero`, `kpi_plataforma`).
 
-O código das Edge Functions está em [`supabase/functions/tmdb/index.ts`](supabase/functions/tmdb/index.ts)
-e [`supabase/functions/feed/index.ts`](supabase/functions/feed/index.ts), e as alterações do banco em
-[`supabase/alteracoes-temporadas-perfil-favoritos.sql`](supabase/alteracoes-temporadas-perfil-favoritos.sql).
+O código das Edge Functions está em [`supabase/functions/tmdb/index.ts`](supabase/functions/tmdb/index.ts),
+[`supabase/functions/feed/index.ts`](supabase/functions/feed/index.ts) e
+[`supabase/functions/livros/index.ts`](supabase/functions/livros/index.ts), e as alterações do banco em
+[`supabase/alteracoes-temporadas-perfil-favoritos.sql`](supabase/alteracoes-temporadas-perfil-favoritos.sql) e
+[`supabase/alteracoes-resenhas-livros.sql`](supabase/alteracoes-resenhas-livros.sql).
 
 ## Como rodar sua própria cópia
 
 1. Crie um projeto no [Supabase](https://supabase.com) e as tabelas `filmes` e `series` com RLS.
-2. Rode o SQL de `supabase/alteracoes-temporadas-perfil-favoritos.sql` no SQL Editor.
-3. Salve seu token do TMDB como secret `TMDB_TOKEN` (em Edge Functions → Secrets). As duas funções usam o mesmo.
-4. Publique as Edge Functions `tmdb` e `feed` (pastas `supabase/functions/tmdb` e `supabase/functions/feed`).
+2. Rode no SQL Editor, nesta ordem: `supabase/alteracoes-temporadas-perfil-favoritos.sql` e
+   `supabase/alteracoes-resenhas-livros.sql`.
+3. Salve seu token do TMDB como secret `TMDB_TOKEN` (em Edge Functions → Secrets). As três funções usam o mesmo.
+   Opcional: uma chave da API do Google Books como secret `GOOGLE_BOOKS_KEY` (sem ela, a busca de livros
+   usa só a Open Library e não procura edições em português dos livros das próximas estreias).
+4. Publique as Edge Functions `tmdb`, `feed` e `livros` (pastas `supabase/functions/tmdb`,
+   `supabase/functions/feed` e `supabase/functions/livros`).
    Pelo painel: Edge Functions → Deploy a new function → Via Editor, use o nome da pasta e cole o `index.ts`.
    Pela linha de comando: `supabase functions deploy feed`.
    Sempre que o `index.ts` de uma função mudar, publique de novo (no painel: abra a função →
@@ -176,3 +232,5 @@ e [`supabase/functions/feed/index.ts`](supabase/functions/feed/index.ts), e as a
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 Dados de onde assistir: JustWatch. As notícias mostram a fonte e o link para o texto original em cada site.
+Livros: [Open Library](https://openlibrary.org), Google Books e [Wikidata](https://www.wikidata.org).
+Cores: [Catppuccin](https://github.com/catppuccin/palette) (licença MIT).

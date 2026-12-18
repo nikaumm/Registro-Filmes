@@ -14,7 +14,7 @@ const CAMINHO_POSTER = /^\/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/;
 const LIMITE_FAVORITOS = 6;
 const LIMITE_GENEROS = 5;
 // A primeira aba é a página inicial. O Perfil não fica na barra de abas: abre pelo menu de configurações.
-const ABAS = ["feed", "painel", "registrar", "ano", "perfil"];
+const ABAS = ["feed", "painel", "registrar", "ano", "livros", "perfil"];
 
 let usuarioId = null;
 let emailUsuario = "";
@@ -148,7 +148,19 @@ function explicarErro(texto, error, mostrarDetalhe = true) {
     mostrarPausado();
     return;
   }
+  if (faltaColunaNova(error)) {
+    avisar("Esta função ainda não foi ativada no banco. Rode o arquivo supabase/alteracoes-resenhas-livros.sql " +
+      "no SQL Editor do Supabase (passo a passo no README).", 12000);
+    return;
+  }
   avisar(mostrarDetalhe && error?.message ? `${texto}: ${error.message}` : `${texto}.`, 8000);
+}
+
+// Colunas e tabelas criadas pelo SQL das resenhas e dos livros. Se o SQL ainda não
+// foi rodado, o Supabase responde que a coluna (ou a tabela) não existe.
+function faltaColunaNova(error) {
+  const mensagem = String(error?.message ?? "");
+  return /resenha|livros/.test(mensagem) && /schema cache|does not exist|não existe/i.test(mensagem);
 }
 
 // Pergunta ao servidor se ele está no ar, sem precisar de login.
@@ -212,6 +224,7 @@ async function carregarAba(nome) {
   if (nome === "painel") await carregarPainel();
   if (nome === "registrar") await Promise.all([carregarUltimos(), carregarUltimasSeries(), carregarSeriesEmAndamento()]);
   if (nome === "ano") await carregarAnos();
+  if (nome === "livros") await carregarLivros();
   if (nome === "perfil") await carregarPerfil();
 }
 
@@ -225,6 +238,7 @@ window.addEventListener("hashchange", () => {
   if (elemento("tela-app").hidden) return;
   abrirMenuConfig(false);
   if (elemento("detalhe-filme").open) elemento("detalhe-filme").close();
+  if (elemento("dialogo-resenha").open) fecharResenha(true);
   abrirAba(abaDoEndereco());
   // Cada aba começa do topo, e não na altura em que a anterior estava.
   window.scrollTo(0, 0);
@@ -1454,7 +1468,10 @@ elemento("titulo").addEventListener("input", () => {
 
 elemento("form-filme").addEventListener("reset", () => {
   limparTmdb();
-  setTimeout(() => { elemento("data").value = hoje(); });
+  setTimeout(() => {
+    elemento("data").value = hoje();
+    atualizarContadorResenha("resenha");
+  });
 });
 
 elemento("form-filme").addEventListener("submit", async (evento) => {
@@ -1471,6 +1488,7 @@ elemento("form-filme").addEventListener("submit", async (evento) => {
     ano_lancamento: numeroOuNulo(elemento("lancamento").value),
     plataforma: textoOuNulo(elemento("plataforma").value),
     poster: urlPoster(posterFilme) ? posterFilme : null,
+    ...dadosDaResenha("resenha", "resenha-spoiler"),
   };
 
   const { error } = await banco.from("filmes").insert({ ...novoFilme, ...dadosTmdb });
@@ -1644,7 +1662,10 @@ elemento("serie-titulo").addEventListener("input", () => {
 
 elemento("form-serie").addEventListener("reset", () => {
   limparTmdbSerie();
-  setTimeout(() => { elemento("serie-inicio").value = hoje(); });
+  setTimeout(() => {
+    elemento("serie-inicio").value = hoje();
+    atualizarContadorResenha("serie-resenha");
+  });
 });
 
 elemento("form-serie").addEventListener("submit", async (evento) => {
@@ -1677,6 +1698,7 @@ elemento("form-serie").addEventListener("submit", async (evento) => {
     genero: textoOuNulo(elemento("serie-genero").value),
     plataforma: textoOuNulo(elemento("serie-plataforma").value),
     poster: urlPoster(poster) ? poster : null,
+    ...dadosDaResenha("serie-resenha", "serie-resenha-spoiler"),
   };
 
   const { error } = await banco.from("series").insert({ ...novaSerie, ...dadosTmdbSerie });
@@ -1755,14 +1777,15 @@ async function escolherAno(ano) {
     return;
   }
 
-  // Filmes: "*" porque a capa antiga só é salva quando o registro tem a coluna id
-  // (ver completarCapas); assim a lista funciona com ou sem ela.
+  // "*" porque algumas colunas podem não existir ainda: o id dos filmes (usado para salvar
+  // capas e resenhas) e as colunas da resenha (criadas pelo SQL das resenhas).
+  // Assim a lista funciona com ou sem elas.
   const consulta = estadoAno.tipo === "filme"
     ? banco.from("filmes")
       .select("*")
       .eq("ano_assistido", ano)
     : banco.from("series")
-      .select("id, titulo, temporada, nota, inicio, fim, status, genero, plataforma, poster, tmdb_id")
+      .select("*")
       .eq("ano_referencia", ano);
 
   const minhaConsulta = ++estadoAno.consulta;
@@ -1913,12 +1936,14 @@ function mostrarListaAno() {
   const plataforma = elemento("filtro-plataforma").value;
   const notaMinima = elemento("filtro-nota").value;
   const ordem = elemento("filtro-ordem").value;
+  const resenha = elemento("filtro-resenha").value;
 
   const lista = estadoAno.registros.filter((r) =>
     (!busca || r.titulo.toLocaleLowerCase("pt-BR").includes(busca)) &&
     (!genero || r.genero === genero) &&
     (!plataforma || r.plataforma === plataforma) &&
-    (!notaMinima || (r.nota !== null && Number(r.nota) >= Number(notaMinima)))
+    (!notaMinima || (r.nota !== null && Number(r.nota) >= Number(notaMinima))) &&
+    (!resenha || (resenha === "com") === temResenha(r))
   );
 
   const comparar = {
@@ -1974,8 +1999,31 @@ function mostrarListaAno() {
       linha = criarLinhaRegistro(nomeSerie(r), [periodo, detalhe].filter(Boolean).join(" · "), andamento ? null : r.nota, null, capa);
     }
     linha.dataset.capa = chaveCapa(estadoAno.tipo, r);
-    return linha;
+    return linhaComResenha(linha, estadoAno.tipo, r);
   }));
+}
+
+// A linha inteira vira um botão que abre a resenha. Quem tem resenha ganha um selo.
+function linhaComResenha(linha, tipo, registro) {
+  const botao = criarBotao("", () => abrirResenha(tipo, registro), "linha-abrir linha-registro");
+  botao.append(...linha.childNodes);
+  const tem = temResenha(registro);
+  if (tem) {
+    // Logo depois do título (antes da linha de detalhes): não aperta o título no celular.
+    const nome = botao.querySelector(".nome");
+    nome?.insertBefore(criar("span", "selo-resenha", "Resenha"), nome.querySelector("small"));
+  }
+  const titulo = tipo === "filme" ? registro.titulo : nomeSerie(registro);
+  const quando = tipo === "filme"
+    ? (registro.data_assistido ? `visto em ${formatarData(registro.data_assistido)}` : null)
+    : periodoSerie(registro);
+  const nota = tipo === "serie" && registro.status === "Em andamento"
+    ? "assistindo"
+    : (registro.nota !== null && registro.nota !== undefined ? `nota ${formatarNumero(registro.nota)}` : null);
+  botao.setAttribute("aria-label", [titulo, quando, nota, tem ? "ler a resenha" : "escrever uma resenha"].filter(Boolean).join(", "));
+  linha.className = "item-ano";
+  linha.replaceChildren(botao);
+  return linha;
 }
 
 for (const botao of document.querySelectorAll("[data-ano-tipo]")) {
@@ -1996,13 +2044,997 @@ elemento("ano-seguinte").addEventListener("click", () => {
   if (posicao > 0) escolherAno(anos[posicao - 1]);
 });
 
-for (const id of ["filtro-genero", "filtro-plataforma", "filtro-nota", "filtro-ordem"]) {
+for (const id of ["filtro-genero", "filtro-plataforma", "filtro-nota", "filtro-ordem", "filtro-resenha"]) {
   elemento(id).addEventListener("change", mostrarListaAno);
 }
 elemento("filtro-busca").addEventListener("input", mostrarListaAno);
 
 // =====================================================================
-// 11. Perfil
+// 11. Resenhas (formulários de registro e aba Por ano)
+// Uma resenha por registro: cada vez que um filme é visto (ou cada temporada de uma
+// série) tem a sua. Texto puro: entra na página com textContent e as quebras de linha
+// são mantidas pelo CSS (white-space: pre-wrap).
+// =====================================================================
+const LIMITE_RESENHA = 5000;
+// Registro aberto no diálogo, a tabela dele e o texto como estava ao abrir o editor.
+const estadoResenha = { tipo: null, registro: null, original: null, revelada: false, salvando: false };
+
+function temResenha(registro) {
+  return typeof registro?.resenha === "string" && registro.resenha.trim() !== "";
+}
+
+function atualizarContadorResenha(idCampo) {
+  const campo = elemento(idCampo);
+  const saida = document.querySelector(`[data-contador="${idCampo}"]`);
+  if (campo && saida) saida.textContent = `${campo.value.length} de ${LIMITE_RESENHA} caracteres`;
+}
+
+for (const id of ["resenha", "serie-resenha", "resenha-campo"]) {
+  elemento(id).addEventListener("input", () => atualizarContadorResenha(id));
+  atualizarContadorResenha(id);
+}
+
+// Campos da resenha para o insert de um registro novo. Sem texto, as colunas ficam de fora:
+// assim o registro continua funcionando antes de o SQL das resenhas ser rodado.
+function dadosDaResenha(idCampo, idSpoiler) {
+  const texto = textoOuNulo(elemento(idCampo).value);
+  if (!texto) return {};
+  return { resenha: texto, resenha_spoiler: elemento(idSpoiler).checked, resenha_em: new Date().toISOString() };
+}
+
+function tituloDoRegistro(tipo, registro) {
+  return tipo === "serie" ? nomeSerie(registro) : registro.titulo;
+}
+
+function metaDoRegistro(tipo, registro) {
+  const partes = [];
+  if (tipo === "filme") {
+    if (registro.data_assistido) partes.push(`Visto em ${formatarData(registro.data_assistido)}`);
+  } else {
+    partes.push(periodoSerie(registro));
+  }
+  if (tipo === "serie" && registro.status === "Em andamento") partes.push("assistindo");
+  else if (registro.nota !== null && registro.nota !== undefined) partes.push(`nota ${formatarNumero(registro.nota)}`);
+  return partes.join(" · ");
+}
+
+function abrirResenha(tipo, registro) {
+  // Sem as colunas novas (SQL não rodado) ou sem id não há como salvar no registro certo.
+  if (!("resenha" in registro)) {
+    explicarErro("", { message: "column resenha does not exist" });
+    return;
+  }
+  if (registro.id === undefined || registro.id === null) {
+    avisar("Este registro não tem id, então a resenha não teria onde ser salva. Rode o SQL das resenhas (README).", 10000);
+    return;
+  }
+
+  estadoResenha.tipo = tipo;
+  estadoResenha.registro = registro;
+  estadoResenha.revelada = false;
+
+  const titulo = tituloDoRegistro(tipo, registro);
+  const capa = criarPoster(registro.poster, titulo, "w154");
+  if (capa.tagName === "IMG") capa.alt = "";
+  document.querySelector("#dialogo-resenha .resenha-capa").replaceChildren(capa);
+  elemento("resenha-titulo").textContent = titulo;
+  elemento("resenha-meta").textContent = metaDoRegistro(tipo, registro);
+
+  const dialogo = elemento("dialogo-resenha");
+  if (!dialogo.open) dialogo.showModal();
+  // Com um rascunho guardado, abre direto no editor para continuar de onde parou.
+  if (temResenha(registro) && !lerRascunho(tipo, registro)) mostrarLeituraResenha();
+  else editarResenha();
+}
+
+function mostrarLeituraResenha() {
+  const { registro } = estadoResenha;
+  estadoResenha.original = null;
+  elemento("form-resenha").hidden = true;
+  elemento("resenha-leitura").hidden = false;
+
+  const esconder = registro.resenha_spoiler && !estadoResenha.revelada;
+  elemento("resenha-aviso-spoiler").hidden = !esconder;
+  elemento("resenha-texto").hidden = esconder;
+  elemento("resenha-texto").textContent = registro.resenha;
+  elemento("resenha-data").textContent = registro.resenha_em
+    ? `Escrita ou editada em ${formatarData(String(registro.resenha_em).slice(0, 10))}.`
+    : "";
+  elemento("resenha-data").hidden = !registro.resenha_em;
+
+  elemento("dialogo-resenha").scrollTop = 0;
+  (esconder ? elemento("resenha-revelar") : elemento("resenha-editar")).focus();
+}
+
+// Rascunho: o texto em edição fica guardado nesta aba do navegador até ser salvo ou descartado.
+// Assim nada se perde se a página mudar de aba, voltar no navegador ou o diálogo fechar sem querer.
+function chaveRascunho(tipo, registro) {
+  return `rascunho-resenha:${tipo}:${registro.id}`;
+}
+
+function lerRascunho(tipo, registro) {
+  try {
+    const salvo = JSON.parse(sessionStorage.getItem(chaveRascunho(tipo, registro)) ?? "null");
+    return salvo && typeof salvo.texto === "string" ? { texto: salvo.texto, spoiler: Boolean(salvo.spoiler) } : null;
+  } catch {
+    return null;
+  }
+}
+
+function guardarRascunho() {
+  const { tipo, registro } = estadoResenha;
+  if (!registro || elemento("form-resenha").hidden) return;
+  try {
+    if (editandoComMudancas()) {
+      sessionStorage.setItem(chaveRascunho(tipo, registro), JSON.stringify({
+        texto: elemento("resenha-campo").value,
+        spoiler: elemento("resenha-campo-spoiler").checked,
+      }));
+    } else {
+      sessionStorage.removeItem(chaveRascunho(tipo, registro));
+    }
+  } catch {
+    // Sem espaço no navegador: o rascunho só não fica guardado.
+  }
+}
+
+function descartarRascunho(tipo, registro) {
+  try {
+    sessionStorage.removeItem(chaveRascunho(tipo, registro));
+  } catch {
+    // nada a fazer
+  }
+}
+
+function editarResenha() {
+  const { tipo, registro } = estadoResenha;
+  const campo = elemento("resenha-campo");
+  const spoiler = elemento("resenha-campo-spoiler");
+  // "original" é o que está salvo; o rascunho, se houver, entra por cima.
+  estadoResenha.original = { texto: registro.resenha ?? "", spoiler: Boolean(registro.resenha_spoiler) };
+  const rascunho = lerRascunho(tipo, registro);
+  campo.value = rascunho?.texto ?? estadoResenha.original.texto;
+  spoiler.checked = rascunho?.spoiler ?? estadoResenha.original.spoiler;
+  atualizarContadorResenha("resenha-campo");
+
+  elemento("resenha-leitura").hidden = true;
+  elemento("form-resenha").hidden = false;
+  campo.focus();
+  campo.setSelectionRange(campo.value.length, campo.value.length);
+  if (rascunho && editandoComMudancas()) avisar("Rascunho recuperado: o texto que você não salvou voltou para o campo.", 6000);
+}
+
+function editandoComMudancas() {
+  const { original } = estadoResenha;
+  if (!original || elemento("form-resenha").hidden) return false;
+  return elemento("resenha-campo").value !== original.texto ||
+    elemento("resenha-campo-spoiler").checked !== original.spoiler;
+}
+
+elemento("resenha-campo").addEventListener("input", guardarRascunho);
+elemento("resenha-campo-spoiler").addEventListener("change", guardarRascunho);
+
+// Pergunta antes de descartar um texto alterado. Devolve false se a pessoa quis continuar.
+function podeDescartar() {
+  if (!editandoComMudancas()) return true;
+  if (!confirm("Descartar o que você escreveu?")) return false;
+  descartarRascunho(estadoResenha.tipo, estadoResenha.registro);
+  return true;
+}
+
+// forcar = fecha sem perguntar (quando o endereço da página muda). O rascunho fica guardado.
+function fecharResenha(forcar = false) {
+  const dialogo = elemento("dialogo-resenha");
+  if (!forcar) {
+    if (estadoResenha.salvando) {
+      avisar("Aguarde: a resenha está sendo salva.");
+      return false;
+    }
+    if (!podeDescartar()) return false;
+  }
+  if (dialogo.open) dialogo.close();
+  limparResenha();
+  return true;
+}
+
+// Esquece o registro aberto e devolve o foco à linha dele na lista.
+function limparResenha() {
+  const { tipo, registro } = estadoResenha;
+  estadoResenha.registro = null;
+  estadoResenha.original = null;
+  // A lista pode ter sido redesenhada: o foco volta para a linha do mesmo registro.
+  if (registro) {
+    const chave = chaveCapa(tipo, registro);
+    document.querySelector(`#lista-ano [data-capa="${CSS.escape(chave)}"] button`)?.focus();
+  }
+}
+
+// O navegador também pode fechar o diálogo sozinho (por exemplo, Esc apertado duas vezes seguidas,
+// que ele não deixa impedir). O evento chega depois: se outra resenha já foi aberta, não mexe nela.
+// O texto em edição continua guardado como rascunho.
+elemento("dialogo-resenha").addEventListener("close", () => {
+  if (estadoResenha.registro && !elemento("dialogo-resenha").open) limparResenha();
+});
+
+// Grava no registro aberto. Devolve o registro salvo, ou null se não salvou.
+async function gravarResenha(dados, mensagem) {
+  const { tipo, registro } = estadoResenha;
+  if (!registro || estadoResenha.salvando) return null;
+  estadoResenha.salvando = true;
+  const botoes = elemento("dialogo-resenha").querySelectorAll(".acoes button");
+  for (const botao of botoes) botao.disabled = true;
+
+  try {
+    const { data, error } = await banco
+      .from(tipo === "filme" ? "filmes" : "series")
+      .update(dados)
+      .eq("id", registro.id)
+      .select("id");
+
+    if (error) {
+      explicarErro("Não foi possível salvar a resenha", error);
+      return null;
+    }
+    // Nenhuma linha alterada: o RLS da tabela não permite UPDATE (ver o passo 0 do SQL).
+    if (!data || data.length === 0) {
+      avisar("A resenha não foi salva: o banco não permitiu alterar este registro. Veja o passo 0 do SQL das resenhas.", 12000);
+      return null;
+    }
+
+    Object.assign(registro, dados);
+    descartarRascunho(tipo, registro);
+    mostrarListaAno();
+    avisar(mensagem);
+    return registro;
+  } finally {
+    estadoResenha.salvando = false;
+    for (const botao of botoes) botao.disabled = false;
+  }
+}
+
+// O diálogo ainda mostra o registro que acabou de ser salvo?
+function aindaAberto(registro) {
+  return registro && estadoResenha.registro === registro && elemento("dialogo-resenha").open;
+}
+
+elemento("form-resenha").addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  const texto = textoOuNulo(elemento("resenha-campo").value);
+  if (texto && texto.length > LIMITE_RESENHA) {
+    avisar(`A resenha pode ter até ${LIMITE_RESENHA} caracteres.`);
+    return;
+  }
+  const dados = texto
+    ? { resenha: texto, resenha_spoiler: elemento("resenha-campo-spoiler").checked, resenha_em: new Date().toISOString() }
+    : { resenha: null, resenha_spoiler: false, resenha_em: null };
+  if (!texto && !temResenha(estadoResenha.registro)) {
+    descartarRascunho(estadoResenha.tipo, estadoResenha.registro);
+    fecharResenha(true);
+    return;
+  }
+
+  const salvo = await gravarResenha(dados, texto ? "Resenha salva." : "Resenha apagada.");
+  if (!aindaAberto(salvo)) return;
+  if (texto) {
+    // Quem acabou de escrever não precisa do aviso de spoiler.
+    estadoResenha.revelada = true;
+    mostrarLeituraResenha();
+  } else {
+    fecharResenha(true);
+  }
+});
+
+elemento("resenha-editar").addEventListener("click", editarResenha);
+
+elemento("resenha-apagar").addEventListener("click", async () => {
+  const titulo = tituloDoRegistro(estadoResenha.tipo, estadoResenha.registro);
+  if (!confirm(`Apagar a resenha de ${titulo}? Não dá para desfazer.`)) return;
+  const salvo = await gravarResenha({ resenha: null, resenha_spoiler: false, resenha_em: null }, "Resenha apagada.");
+  if (aindaAberto(salvo)) fecharResenha(true);
+});
+
+elemento("resenha-revelar").addEventListener("click", () => {
+  estadoResenha.revelada = true;
+  mostrarLeituraResenha();
+  elemento("resenha-texto").focus();
+});
+
+elemento("resenha-cancelar").addEventListener("click", () => {
+  if (!podeDescartar()) return;
+  descartarRascunho(estadoResenha.tipo, estadoResenha.registro);
+  if (temResenha(estadoResenha.registro)) mostrarLeituraResenha();
+  else fecharResenha(true);
+});
+
+elemento("fechar-resenha").addEventListener("click", () => fecharResenha());
+
+// Esc: pergunta antes de descartar um texto em edição.
+elemento("dialogo-resenha").addEventListener("cancel", (evento) => {
+  evento.preventDefault();
+  fecharResenha();
+});
+
+// Clicar fora da caixa fecha (o clique precisa começar fora, como nos detalhes do Feed).
+let inicioDoCliqueResenha = null;
+elemento("dialogo-resenha").addEventListener("pointerdown", (evento) => { inicioDoCliqueResenha = evento.target; });
+elemento("dialogo-resenha").addEventListener("click", (evento) => {
+  const dialogo = evento.currentTarget;
+  if (evento.target === dialogo && inicioDoCliqueResenha === dialogo) fecharResenha();
+});
+
+// =====================================================================
+// 12. Livros (recomendações por categoria e estante)
+// A lista curada fica em livros-curados.js: cada livro foi conferido em fontes públicas
+// (o link de cada fonte está no próprio item). "Base dos próximos lançamentos" vem da
+// Edge Function "livros", que só mostra o livro quando ele é confirmado (ver README).
+// =====================================================================
+const CATEGORIAS_LIVROS = [
+  { chave: "estudo", nome: "Estudo do cinema", descricao: "Teoria, linguagem, história e crítica de cinema." },
+  { chave: "entretenimento", nome: "Entretenimento", descricao: "Leitura leve sobre cinema: curiosidades, histórias de Hollywood, cultura pop e guias de filmes." },
+  { chave: "proximos", nome: "Base dos próximos lançamentos", descricao: "Livros que viraram filmes com estreia nos cinemas do Brasil nos próximos 6 meses." },
+  { chave: "roteiro", nome: "Roteiro e técnica", descricao: "Roteiro, direção, fotografia e montagem." },
+  { chave: "bastidores", nome: "Bastidores e biografias", descricao: "Memórias, making-of, biografias e entrevistas de cineastas." },
+  { chave: "brasileiro", nome: "Cinema brasileiro", descricao: "História, crítica e cineastas do cinema nacional." },
+  { chave: "adaptados", nome: "Clássicos adaptados", descricao: "Livros consagrados que viraram filmes conhecidos." },
+];
+
+const STATUS_LIVRO = { quero_ler: "Quero ler", lendo: "Lendo", lido: "Lido" };
+// Mesmos domínios do img-src da Content Security Policy (index.html).
+const HOSTS_CAPA_LIVRO = new Set(["covers.openlibrary.org", "books.google.com", "books.googleusercontent.com"]);
+const NOMES_IDIOMA = { en: "inglês", fr: "francês", es: "espanhol", it: "italiano", de: "alemão" };
+
+const estadoLivros = {
+  categoria: "estudo",
+  filtroEstante: "todos",
+  // "fonte:fonte_id" → linha da tabela livros
+  estante: new Map(),
+  estanteCarregada: false,
+  proximos: null,
+  // pedido em andamento de "proximos" (dois cliques não fazem duas chamadas)
+  pedidoProximos: null,
+  // ISBN → endereço da capa (ou null), já procurados nesta visita
+  capasIsbn: new Map(),
+};
+
+const curados = () => (typeof LIVROS_CURADOS !== "undefined" && Array.isArray(LIVROS_CURADOS) ? LIVROS_CURADOS : []);
+
+function urlCapaLivro(valor) {
+  return urlHttps(valor, HOSTS_CAPA_LIVRO);
+}
+
+function urlCapaOpenLibrary(idCapa) {
+  return Number.isInteger(idCapa) && idCapa > 0 ? `https://covers.openlibrary.org/b/id/${idCapa}-M.jpg` : null;
+}
+
+// Página do livro na fonte de onde ele veio.
+function linkDoLivro(fonte, id) {
+  const seguro = /^[A-Za-z0-9_-]{1,40}$/.test(String(id ?? "")) ? id : null;
+  if (!seguro) return null;
+  if (fonte === "openlibrary") return `https://openlibrary.org/works/${seguro}`;
+  if (fonte === "googlebooks") return `https://books.google.com/books?id=${seguro}`;
+  // Livros sem obra na Open Library: a página do ISBN no Google Livros.
+  if (fonte === "isbn") return `https://books.google.com/books?vid=ISBN${seguro}`;
+  return null;
+}
+
+// Capa de livro: imagem só dos domínios permitidos. Se não carregar, vira um bloco neutro.
+function criarCapaLivro(url, titulo) {
+  const valida = urlCapaLivro(url);
+  const vazio = () => {
+    const bloco = criar("div", "poster poster-vazio capa-livro");
+    bloco.setAttribute("aria-hidden", "true");
+    return bloco;
+  };
+  if (!valida) return vazio();
+  const imagem = criar("img", "poster capa-livro");
+  imagem.src = valida;
+  imagem.alt = `Capa de ${titulo}`;
+  imagem.loading = "lazy";
+  imagem.decoding = "async";
+  imagem.referrerPolicy = "no-referrer";
+  imagem.addEventListener("error", () => imagem.replaceWith(vazio()), { once: true });
+  return imagem;
+}
+
+function chaveLivro(fonte, id) {
+  return `${fonte}:${id}`;
+}
+
+// Identidade de um livro da lista curada: a obra na Open Library ou, sem ela, o ISBN.
+function chaveDoCurado(livro) {
+  if (livro.ol_obra) return { fonte: "openlibrary", fonte_id: livro.ol_obra };
+  if (livro.edicao?.isbn) return { fonte: "isbn", fonte_id: livro.edicao.isbn };
+  return null;
+}
+
+// A função tem prazo de 30 s para conferir os livros; aqui sobra folga para a resposta chegar.
+const TEMPO_LIMITE_LIVROS = 75_000;
+
+async function chamarLivros(secao, extras = {}) {
+  let espera;
+  const limite = new Promise((_, rejeitar) => {
+    espera = setTimeout(() => rejeitar(Object.assign(new Error("tempo esgotado"), { tempoEsgotado: true })), TEMPO_LIMITE_LIVROS);
+  });
+  try {
+    const { data, error } = await Promise.race([
+      banco.functions.invoke("livros", { body: { secao, ...extras } }),
+      limite,
+    ]);
+    if (error) throw error;
+    return data;
+  } finally {
+    clearTimeout(espera);
+  }
+}
+
+async function carregarLivros() {
+  mostrarCategorias();
+  // A estante vem antes: os livros que já estão nela aparecem marcados, sem o botão "Quero ler".
+  await carregarEstante();
+  await mostrarCategoria(estadoLivros.categoria);
+}
+
+// ---------- Categorias ----------
+function mostrarCategorias() {
+  elemento("categorias-livros").replaceChildren(...CATEGORIAS_LIVROS.map((categoria) => {
+    const botao = criarBotao(categoria.nome, () => mostrarCategoria(categoria.chave), "");
+    botao.dataset.categoria = categoria.chave;
+    botao.setAttribute("aria-pressed", String(categoria.chave === estadoLivros.categoria));
+    return botao;
+  }));
+}
+
+async function mostrarCategoria(chave) {
+  estadoLivros.categoria = chave;
+  const categoria = CATEGORIAS_LIVROS.find((c) => c.chave === chave);
+  for (const botao of document.querySelectorAll("#categorias-livros [data-categoria]")) {
+    botao.setAttribute("aria-pressed", String(botao.dataset.categoria === chave));
+  }
+  elemento("descricao-categoria").textContent = categoria?.descricao ?? "";
+
+  if (chave === "proximos") {
+    await mostrarProximos();
+    return;
+  }
+
+  const livros = curados().filter((livro) => livro.categoria === chave);
+  const lista = elemento("lista-livros");
+  lista.removeAttribute("aria-busy");
+  elemento("nota-livros").textContent = livros.length
+    ? "Cada livro foi conferido em fontes públicas na data indicada; os links estão em “Fontes”."
+    : "";
+  if (livros.length === 0) {
+    lista.replaceChildren(criar("li", "vazio", "Nenhum livro nesta categoria ainda."));
+    return;
+  }
+  lista.replaceChildren(...livros.map(criarLivroCurado));
+  completarCapasIsbn(livros);
+}
+
+function criarAcaoEstante(dados, rotuloTitulo) {
+  if (!dados) return null;
+  const linha = estadoLivros.estante.get(chaveLivro(dados.fonte, dados.fonte_id));
+  if (linha) {
+    const marca = criar("span", "selo-estante", `Na estante: ${STATUS_LIVRO[linha.status] ?? "Quero ler"}`);
+    // Recebe o foco quando substitui o botão "Quero ler" que acabou de ser usado.
+    marca.tabIndex = -1;
+    marca.dataset.chaveEstante = chaveLivro(dados.fonte, dados.fonte_id);
+    return marca;
+  }
+  const botao = criarBotao("Quero ler", () => adicionarNaEstante(dados, botao), "secundario botao-pequeno");
+  botao.setAttribute("aria-label", `Pôr ${rotuloTitulo} na estante como “Quero ler”`);
+  return botao;
+}
+
+// Capa de um livro curado: a da edição mostrada (pelo ISBN), se já foi encontrada; senão,
+// a da obra na Open Library, que pode ser de outra edição (e é marcada assim).
+function capaDoCurado(livro) {
+  const daEdicao = livro.edicao?.isbn ? estadoLivros.capasIsbn.get(livro.edicao.isbn) : null;
+  if (daEdicao) return { url: daEdicao, outraEdicao: false };
+  const daObra = urlCapaOpenLibrary(livro.capa_ol);
+  return { url: daObra, outraEdicao: Boolean(daObra && livro.edicao) };
+}
+
+function preencherCapaCurado(moldura, livro) {
+  const { url, outraEdicao } = capaDoCurado(livro);
+  const capa = criarCapaLivro(url, livro.titulo);
+  if (outraEdicao && capa.tagName === "IMG") capa.alt = `Capa de outra edição de ${livro.titulo}`;
+  moldura.replaceChildren(capa);
+  if (outraEdicao) moldura.append(criar("span", "selo-capa-filme", "outra edição"));
+  moldura.dataset.capa = url ?? "";
+}
+
+function criarLivroCurado(livro) {
+  const item = criar("li", "livro");
+  const moldura = criar("div", "livro-capa");
+  preencherCapaCurado(moldura, livro);
+  const capaInicial = capaDoCurado(livro).url;
+  if (livro.edicao?.isbn) item.dataset.isbn = livro.edicao.isbn;
+
+  const corpo = criar("div", "livro-texto");
+  corpo.append(criar("h3", "livro-titulo", livro.titulo));
+  if (livro.titulo_original) corpo.append(criar("p", "livro-original", `Título original: ${livro.titulo_original}`));
+  if (livro.autores?.length) corpo.append(criar("p", "livro-autores", livro.autores.join(", ")));
+
+  const detalhes = [
+    livro.edicao?.editora && livro.edicao?.ano ? `${livro.edicao.editora}, ${livro.edicao.ano}` : livro.edicao?.editora,
+    livro.ano_original && livro.ano_original !== livro.edicao?.ano ? `publicado em ${livro.ano_original}` : null,
+    livro.idioma && livro.idioma !== "pt" ? `em ${NOMES_IDIOMA[livro.idioma] ?? livro.idioma}` : null,
+  ].filter(Boolean);
+  if (detalhes.length) corpo.append(criar("p", "livro-detalhe", detalhes.join(" · ")));
+  if (livro.filme?.titulo) {
+    corpo.append(criar("p", "livro-filme", `Filme: ${livro.filme.titulo}${livro.filme.ano ? ` (${livro.filme.ano})` : ""}`));
+  }
+  if (livro.sobre) corpo.append(criar("p", "livro-sobre", livro.sobre));
+
+  const acoes = criar("div", "livro-acoes");
+  const identidade = chaveDoCurado(livro);
+  const acao = identidade && criarAcaoEstante({
+    ...identidade,
+    titulo: livro.titulo,
+    autores: livro.autores ?? [],
+    ano: livro.edicao?.ano ?? livro.ano_original ?? null,
+    capa: capaInicial,
+    categoria: livro.categoria,
+  }, livro.titulo);
+  if (acao) acoes.append(acao);
+
+  const fontes = (livro.fontes ?? []).map((url) => urlHttps(url)).filter(Boolean);
+  if (fontes.length) {
+    const detalhesFontes = criar("details", "livro-fontes");
+    detalhesFontes.append(criar("summary", "", `Fontes${livro.verificado_em ? ` (conferido em ${formatarData(livro.verificado_em)})` : ""}`));
+    const listaFontes = criar("ul");
+    for (const url of fontes) {
+      const li = criar("li");
+      li.append(criarLinkExterno(new URL(url).hostname.replace(/^www\./, ""), url));
+      listaFontes.append(li);
+    }
+    detalhesFontes.append(listaFontes);
+    acoes.append(detalhesFontes);
+  }
+  corpo.append(acoes);
+
+  item.append(moldura, corpo);
+  return item;
+}
+
+// Capas das edições brasileiras (por ISBN), pela função "livros". Sem a função publicada
+// ou sem capa, fica a capa da obra na Open Library (de outra edição).
+async function completarCapasIsbn(livros) {
+  const faltam = [...new Set(livros.map((l) => l.edicao?.isbn).filter((isbn) => isbn && !estadoLivros.capasIsbn.has(isbn)))];
+  if (faltam.length) {
+    try {
+      const capas = (await chamarLivros("capas", { isbns: faltam.slice(0, 60) }))?.capas ?? {};
+      for (const isbn of faltam) estadoLivros.capasIsbn.set(isbn, urlCapaLivro(capas[isbn]) ?? null);
+    } catch {
+      // Sem resposta (rede, função não publicada): ficam as capas da obra, e a próxima
+      // vez que a categoria abrir tenta de novo.
+      return;
+    }
+  }
+  for (const livro of livros) {
+    const isbn = livro.edicao?.isbn;
+    if (!isbn) continue;
+    const item = document.querySelector(`#lista-livros [data-isbn="${CSS.escape(isbn)}"]`);
+    const moldura = item?.querySelector(".livro-capa");
+    if (!moldura) continue;
+    if ((capaDoCurado(livro).url ?? "") !== moldura.dataset.capa) preencherCapaCurado(moldura, livro);
+  }
+}
+
+// ---------- Base dos próximos lançamentos ----------
+async function mostrarProximos() {
+  const lista = elemento("lista-livros");
+  elemento("nota-livros").textContent = "";
+  if (!estadoLivros.proximos) {
+    lista.setAttribute("aria-busy", "true");
+    lista.replaceChildren(...Array.from({ length: 3 }, () => {
+      const item = criar("li", "livro esqueleto");
+      item.append(criar("span", "poster"), criar("span", "linha"));
+      return item;
+    }));
+    try {
+      estadoLivros.pedidoProximos ??= chamarLivros("proximos");
+      estadoLivros.proximos = await estadoLivros.pedidoProximos;
+    } catch (error) {
+      if (estadoLivros.categoria !== "proximos" || estadoLivros.proximos) return;
+      if (ehFalhaDeConexao(error)) mostrarPausado();
+      const naoPublicada = error?.context?.status === 404;
+      const falha = criar("li", "falha-feed");
+      falha.append(
+        criar("p", "", naoPublicada
+          ? "A função “livros” ainda não foi publicada no Supabase. Veja o passo a passo no README."
+          : error?.tempoEsgotado
+            ? "A busca dos livros dos próximos lançamentos demorou demais. Tente de novo daqui a pouco."
+            : "Não consegui carregar os livros dos próximos lançamentos agora."),
+        criarBotao("Tentar de novo", () => mostrarCategoria("proximos"))
+      );
+      lista.replaceChildren(falha);
+      lista.removeAttribute("aria-busy");
+      return;
+    } finally {
+      estadoLivros.pedidoProximos = null;
+    }
+  }
+  // Outra categoria foi escolhida enquanto esta carregava.
+  if (estadoLivros.categoria !== "proximos") return;
+
+  lista.removeAttribute("aria-busy");
+  const itens = Array.isArray(estadoLivros.proximos?.proximos) ? estadoLivros.proximos.proximos : [];
+  if (itens.length === 0) {
+    lista.replaceChildren(criar("li", "vazio", "Nenhuma estreia baseada em livro encontrada para os próximos meses."));
+    return;
+  }
+  // Os confirmados primeiro; a ordem de popularidade é mantida dentro de cada grupo.
+  const ordenados = [...itens].sort((a, b) => Number(Boolean(b.livro)) - Number(Boolean(a.livro)));
+  lista.replaceChildren(...ordenados.map(criarLivroProximo));
+  elemento("nota-livros").textContent =
+    "Filmes do TMDB marcados como baseados em livro. O título do livro só aparece quando é confirmado " +
+    "pela Wikidata, pela Open Library (mesmo título e mesmo autor) ou por uma edição em português no " +
+    "Google Books (título do filme e mesmo autor); senão, aparece “não confirmado”." +
+    (estadoLivros.proximos?.parcial
+      ? " As fontes de livros demoraram a responder agora, então alguns filmes ficaram sem conferir: volte mais tarde."
+      : "");
+}
+
+const TEXTO_CONFIRMACAO = {
+  wikidata: "Livro confirmado pela Wikidata",
+  openlibrary: "Livro confirmado pela Open Library (mesmo título e autor)",
+  googlebooks: "Livro confirmado pelo Google Books (edição em português com o título do filme e o mesmo autor)",
+};
+
+function criarLivroProximo(item) {
+  const filme = item.filme ?? {};
+  const livro = item.livro;
+  const obra = livro?.obra ?? null;
+  const edicao = item.edicao_pt ?? null;
+  const autores = Array.isArray(item.autores) ? item.autores : [];
+  const titulo = livro?.titulo ?? null;
+
+  const li = criar("li", "livro livro-proximo");
+  const moldura = criar("div", "livro-capa");
+  const capaLivro = edicao?.capa || obra?.capa || null;
+  if (urlCapaLivro(capaLivro)) {
+    moldura.append(criarCapaLivro(capaLivro, titulo ?? edicao?.titulo ?? "livro"));
+  } else {
+    // Sem capa do livro, a capa do filme (marcada como tal).
+    const poster = criarPoster(filme.poster, filme.titulo ?? "", "w185");
+    if (poster.tagName === "IMG") poster.alt = `Capa do filme ${filme.titulo ?? ""}`;
+    moldura.append(poster, criar("span", "selo-capa-filme", "capa do filme"));
+  }
+
+  const corpo = criar("div", "livro-texto");
+  corpo.append(criar("h3", "livro-titulo", titulo ?? "Livro não confirmado"));
+  if (livro?.titulo_original) corpo.append(criar("p", "livro-original", `Título original: ${livro.titulo_original}`));
+  if (autores.length) corpo.append(criar("p", "livro-autores", autores.join(", ")));
+  corpo.append(criar("p", "livro-detalhe", `Base: ${item.tipo ?? "livro"}`));
+
+  const estreia = filme.estreia ? `estreia ${formatarDataCurta(filme.estreia)}` : "estreia em breve";
+  corpo.append(criar("p", "livro-filme", `Filme: ${filme.titulo ?? "–"} · ${estreia}`));
+
+  if (livro) {
+    corpo.append(criar("p", "livro-confirmacao", TEXTO_CONFIRMACAO[livro.confirmado_por] ?? ""));
+  } else {
+    corpo.append(criar("p", "livro-confirmacao pendente",
+      autores.length
+        ? `O TMDB indica que o filme é baseado em obra de ${autores.join(", ")}, mas o título do livro não foi confirmado.`
+        : "O TMDB indica que o filme é baseado em livro, mas o livro não foi confirmado."));
+  }
+  if (edicao?.titulo && edicao.titulo !== titulo) corpo.append(criar("p", "livro-edicao", `Edição em português: ${edicao.titulo}${edicao.ano ? ` (${edicao.ano})` : ""}`));
+
+  const acoes = criar("div", "livro-acoes");
+  // Para a estante: a edição em português, se houver; senão, a obra na Open Library.
+  const paraEstante = edicao ?? obra;
+  const acao = paraEstante && criarAcaoEstante({
+    fonte: paraEstante.fonte,
+    fonte_id: paraEstante.fonte_id,
+    titulo: paraEstante.titulo,
+    autores: paraEstante.autores ?? autores,
+    ano: paraEstante.ano ?? null,
+    capa: paraEstante.capa ?? null,
+    categoria: "proximos",
+  }, paraEstante.titulo);
+  if (acao) acoes.append(acao);
+
+  const paginaLivro = paraEstante ? linkDoLivro(paraEstante.fonte, paraEstante.fonte_id) : null;
+  if (paginaLivro) acoes.append(criarLinkExterno(paraEstante.fonte === "googlebooks" ? "Ver no Google Books" : "Ver na Open Library", paginaLivro, "link-pequeno"));
+  if (livro?.wikidata && /^Q\d+$/.test(livro.wikidata)) {
+    acoes.append(criarLinkExterno("Ver na Wikidata", `https://www.wikidata.org/wiki/${livro.wikidata}`, "link-pequeno"));
+  }
+  if (Number.isInteger(filme.id)) {
+    acoes.append(criarLinkExterno("Filme no TMDB", `https://www.themoviedb.org/movie/${filme.id}?language=pt-BR`, "link-pequeno"));
+  }
+  if (!livro && autores.length) {
+    const busca = encodeURIComponent(`${autores[0]}`);
+    acoes.append(criarLinkExterno("Procurar livros do autor", `https://openlibrary.org/search?author=${busca}`, "link-pequeno"));
+  }
+  corpo.append(acoes);
+
+  li.append(moldura, corpo);
+  return li;
+}
+
+// ---------- Estante ----------
+async function carregarEstante() {
+  const { data, error } = await banco
+    .from("livros")
+    .select("id, fonte, fonte_id, titulo, autores, ano, capa, categoria, status, nota, lido_em, criado_em")
+    .order("criado_em", { ascending: false });
+
+  const lista = elemento("estante");
+  if (error) {
+    estadoLivros.estanteCarregada = false;
+    // Na próxima vez que a aba for aberta, a estante é lida de novo.
+    abasCarregadas.delete("livros");
+    if (ehFalhaDeConexao(error)) mostrarPausado();
+    lista.replaceChildren(criar("li", "vazio", faltaColunaNova(error) || error.code === "42P01"
+      ? "A estante ainda não foi ativada no banco. Rode o arquivo supabase/alteracoes-resenhas-livros.sql no Supabase (README)."
+      : "Não consegui carregar a estante agora."));
+    return;
+  }
+  estadoLivros.estante = new Map(data.map((linha) => [chaveLivro(linha.fonte, linha.fonte_id), linha]));
+  estadoLivros.estanteCarregada = true;
+  mostrarEstante();
+}
+
+function mostrarEstante() {
+  const lista = elemento("estante");
+  if (!estadoLivros.estanteCarregada) return;
+  const filtro = estadoLivros.filtroEstante;
+  const linhas = [...estadoLivros.estante.values()].filter((l) => filtro === "todos" || l.status === filtro);
+  if (linhas.length === 0) {
+    lista.replaceChildren(criar("li", "vazio", estadoLivros.estante.size === 0
+      ? "Nenhum livro ainda. Use “Quero ler” nas recomendações ou busque abaixo."
+      : "Nenhum livro com essa situação."));
+    return;
+  }
+  lista.replaceChildren(...linhas.map(criarItemEstante));
+}
+
+function criarItemEstante(linha) {
+  const chave = chaveLivro(linha.fonte, linha.fonte_id);
+  const item = criar("li", "item-estante");
+  item.dataset.chave = chave;
+  const moldura = criar("div", "capa-linha");
+  const capa = criarCapaLivro(linha.capa, linha.titulo);
+  if (capa.tagName === "IMG") capa.alt = "";
+  moldura.append(capa);
+
+  const nome = criar("div", "nome");
+  const pagina = linkDoLivro(linha.fonte, linha.fonte_id);
+  nome.append(pagina ? criarLinkExterno(linha.titulo, pagina, "titulo-estante") : criar("span", "titulo-estante", linha.titulo));
+  const detalhe = [linha.autores, linha.ano].filter(Boolean).join(" · ");
+  if (detalhe) nome.append(criar("small", "", detalhe));
+
+  const controles = criar("div", "controles-estante");
+  const situacao = criar("select", "situacao-livro");
+  situacao.setAttribute("aria-label", `Situação de ${linha.titulo}`);
+  for (const [valor, rotulo] of Object.entries(STATUS_LIVRO)) {
+    const opcao = criar("option", "", rotulo);
+    opcao.value = valor;
+    situacao.append(opcao);
+  }
+  situacao.value = linha.status;
+  // A nota e a data de leitura ficam guardadas mesmo se a situação mudar: voltam ao marcar "Lido" de novo.
+  situacao.addEventListener("change", () => atualizarLivro(linha, {
+    status: situacao.value,
+    ...(situacao.value === "lido" && !linha.lido_em ? { lido_em: hoje() } : {}),
+  }));
+  controles.append(situacao);
+
+  if (linha.status === "lido") {
+    const nota = criar("input", "nota-livro");
+    nota.type = "number";
+    nota.min = "0";
+    nota.max = "10";
+    nota.step = "0.05";
+    nota.placeholder = "Nota";
+    nota.value = linha.nota ?? "";
+    nota.setAttribute("aria-label", `Nota de ${linha.titulo} (0 a 10)`);
+    nota.addEventListener("change", () => {
+      const valor = nota.value === "" ? null : Number(nota.value);
+      if (valor !== null && !(valor >= 0 && valor <= 10)) {
+        avisar("Informe uma nota de 0 a 10.");
+        nota.value = linha.nota ?? "";
+        return;
+      }
+      atualizarLivro(linha, { nota: valor === null ? null : Math.round(valor * 100) / 100 });
+    });
+
+    const data = criar("input", "data-livro");
+    data.type = "date";
+    data.max = hoje();
+    data.value = linha.lido_em ?? "";
+    data.setAttribute("aria-label", `Data em que terminou de ler ${linha.titulo}`);
+    data.title = "Data em que terminou de ler";
+    data.addEventListener("change", () => {
+      if (data.value && data.value > hoje()) {
+        avisar("A data de leitura não pode ser no futuro.");
+        data.value = linha.lido_em ?? "";
+        return;
+      }
+      atualizarLivro(linha, { lido_em: data.value || null });
+    });
+    controles.append(nota, data);
+  }
+
+  const remover = criarBotao("Remover", () => removerDaEstante(linha), "discreto");
+  remover.setAttribute("aria-label", `Remover ${linha.titulo} da estante`);
+  controles.append(remover);
+
+  item.append(moldura, nome, controles);
+  return item;
+}
+
+// Redesenha a estante e a categoria aberta (para atualizar os botões "Quero ler").
+function atualizarTelasDeLivros() {
+  mostrarEstante();
+  if (estadoLivros.categoria === "proximos") {
+    if (estadoLivros.proximos) mostrarProximos();
+  } else {
+    mostrarCategoria(estadoLivros.categoria);
+  }
+}
+
+// Depois de redesenhar, o foco não pode cair no começo da página.
+function focarNaEstante(chave) {
+  const item = chave && document.querySelector(`#estante [data-chave="${CSS.escape(chave)}"] select`);
+  if (item) item.focus();
+  else elemento("t-estante").focus();
+}
+
+// Devolve true se o livro entrou na estante.
+async function adicionarNaEstante(dados, botao) {
+  if (!estadoLivros.estanteCarregada) {
+    avisar("A estante não está disponível. Se o SQL dos livros ainda não foi rodado, veja o README.", 8000);
+    return false;
+  }
+  const autores = (Array.isArray(dados.autores) ? dados.autores.join(", ") : String(dados.autores ?? "")).slice(0, 300);
+  const novo = {
+    fonte: dados.fonte,
+    fonte_id: dados.fonte_id,
+    titulo: String(dados.titulo ?? "").slice(0, 300),
+    autores: autores || null,
+    ano: Number.isInteger(dados.ano) && dados.ano >= 1000 && dados.ano <= 2100 ? dados.ano : null,
+    capa: urlCapaLivro(dados.capa),
+    categoria: dados.categoria ? String(dados.categoria).slice(0, 40) : null,
+    status: "quero_ler",
+  };
+  if (!novo.titulo || !linkDoLivro(novo.fonte, novo.fonte_id)) {
+    avisar("Este livro não tem identificação suficiente para entrar na estante.");
+    return false;
+  }
+
+  if (botao) botao.disabled = true;
+  const { data, error } = await banco.from("livros").insert(novo)
+    .select("id, fonte, fonte_id, titulo, autores, ano, capa, categoria, status, nota, lido_em, criado_em").single();
+  if (botao) botao.disabled = false;
+
+  if (error) {
+    if (error.code === "23505") avisar("Esse livro já está na estante.");
+    else explicarErro("Não foi possível pôr o livro na estante", error);
+    return false;
+  }
+  // O mais novo aparece primeiro.
+  const chave = chaveLivro(data.fonte, data.fonte_id);
+  estadoLivros.estante = new Map([[chave, data], ...estadoLivros.estante]);
+  atualizarTelasDeLivros();
+  // O botão "Quero ler" virou o selo "Na estante": o foco vai para o selo (ou para o livro na estante).
+  const selo = document.querySelector(`#lista-livros [data-chave-estante="${CSS.escape(chave)}"]`);
+  if (selo) selo.focus();
+  else focarNaEstante(chave);
+  avisar(`${data.titulo} entrou na estante.`);
+  return true;
+}
+
+async function atualizarLivro(linha, mudancas) {
+  const { error } = await banco.from("livros").update(mudancas).eq("id", linha.id);
+  if (error) {
+    explicarErro("Não foi possível atualizar o livro", error);
+    mostrarEstante();
+    return;
+  }
+  Object.assign(linha, mudancas);
+  // Ao trocar a situação a linha muda (nota e data aparecem ou somem); o foco volta para ela
+  // ou, se ela saiu do filtro escolhido, para o título da estante.
+  atualizarTelasDeLivros();
+  if ("status" in mudancas) focarNaEstante(chaveLivro(linha.fonte, linha.fonte_id));
+}
+
+async function removerDaEstante(linha) {
+  if (!confirm(`Tirar ${linha.titulo} da estante? A nota e a data de leitura também serão apagadas.`)) return;
+  const chave = chaveLivro(linha.fonte, linha.fonte_id);
+  // O foco vai para o livro seguinte (ou o anterior) depois de remover.
+  const itens = [...document.querySelectorAll("#estante .item-estante")];
+  const posicao = itens.findIndex((item) => item.dataset.chave === chave);
+  const vizinho = itens[posicao + 1] ?? itens[posicao - 1];
+
+  const { error } = await banco.from("livros").delete().eq("id", linha.id);
+  if (error) {
+    explicarErro("Não foi possível remover", error);
+    return;
+  }
+  estadoLivros.estante.delete(chave);
+  atualizarTelasDeLivros();
+  focarNaEstante(vizinho?.dataset.chave);
+  avisar(`${linha.titulo} saiu da estante.`);
+}
+
+for (const botao of document.querySelectorAll("[data-estante]")) {
+  botao.addEventListener("click", () => {
+    estadoLivros.filtroEstante = botao.dataset.estante;
+    for (const outro of document.querySelectorAll("[data-estante]")) {
+      outro.setAttribute("aria-pressed", String(outro === botao));
+    }
+    mostrarEstante();
+  });
+}
+
+// ---------- Busca para a estante ----------
+let esperaBuscaLivro;
+let ultimaBuscaLivro = 0;
+
+async function buscarLivro() {
+  const termo = elemento("busca-livro").value.trim();
+  const caixa = elemento("resultados-livro");
+  const minhaBusca = ++ultimaBuscaLivro;
+
+  if (termo.length < 3) {
+    caixa.replaceChildren();
+    return;
+  }
+
+  caixa.replaceChildren(criar("p", "dica", "Buscando livros…"));
+  let dados;
+  try {
+    dados = await chamarLivros("buscar", { termo });
+  } catch (error) {
+    if (minhaBusca !== ultimaBuscaLivro) return;
+    caixa.replaceChildren();
+    if (error?.context?.status === 404) avisar("A função “livros” ainda não foi publicada no Supabase (README).", 8000);
+    else explicarErro("A busca de livros falhou", error, false);
+    return;
+  }
+  if (minhaBusca !== ultimaBuscaLivro) return;
+
+  const livros = Array.isArray(dados?.livros) ? dados.livros : [];
+  if (livros.length === 0) {
+    caixa.replaceChildren(criar("p", "dica", "Nenhum livro encontrado."));
+    return;
+  }
+  const fonte = dados.fonte === "googlebooks" ? "Google Books" : "Open Library";
+  caixa.replaceChildren(
+    ...livros.map((livro) => {
+      const botao = criarBotao("", () => {
+        adicionarNaEstante({ ...livro, categoria: null }, botao).then((entrou) => {
+          if (!entrou) return;
+          elemento("busca-livro").value = "";
+          caixa.replaceChildren();
+        });
+      }, "candidato candidato-livro");
+      const capa = criarCapaLivro(livro.capa, livro.titulo);
+      if (capa.tagName === "IMG") capa.alt = "";
+      const idioma = livro.idioma && livro.idioma !== "pt" ? ` · ${NOMES_IDIOMA[livro.idioma] ?? livro.idioma}` : "";
+      botao.append(capa, criar("span", "", [
+        livro.titulo,
+        livro.autores?.length ? `, de ${livro.autores.join(", ")}` : "",
+        livro.ano ? ` (${livro.ano})` : "",
+        idioma,
+      ].join("")));
+      botao.setAttribute("aria-label", `Pôr na estante: ${livro.titulo}${livro.autores?.length ? `, de ${livro.autores.join(", ")}` : ""}`);
+      return botao;
+    }),
+    criar("p", "dica", `Resultados da ${fonte}. Clique num livro para pô-lo na estante como “Quero ler”.`)
+  );
+}
+
+elemento("busca-livro").addEventListener("input", () => {
+  clearTimeout(esperaBuscaLivro);
+  esperaBuscaLivro = setTimeout(buscarLivro, 500);
+});
+
+// =====================================================================
+// 13. Perfil
 // =====================================================================
 const estadoPerfil = { nome: "", descricao: "", generos: [], todosGeneros: [], favoritos: [] };
 
@@ -2271,7 +3303,7 @@ for (const tipo of ["filme", "serie"]) {
 }
 
 // =====================================================================
-// 12. Login e saída
+// 14. Login e saída
 // =====================================================================
 function definirSenhaVisivel(visivel) {
   elemento("senha").type = visivel ? "text" : "password";
@@ -2328,7 +3360,7 @@ banco.auth.onAuthStateChange((evento) => {
 });
 
 // =====================================================================
-// 13. Menu de configurações (perfil, tema e saída)
+// 15. Menu de configurações (perfil, tema e saída)
 // =====================================================================
 const botaoConfig = elemento("abrir-config");
 const menuConfig = elemento("menu-config");
@@ -2414,7 +3446,7 @@ window.addEventListener("storage", (evento) => {
 });
 
 // =====================================================================
-// 14. Início: verifica se já existe uma sessão aberta
+// 16. Início: verifica se já existe uma sessão aberta
 // =====================================================================
 async function iniciar() {
   aplicarTema();

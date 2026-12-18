@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' https://image.tmdb.org https://s2-g1.glbimg.com https://cinemacomrapadura.com.br https://variety.com https://deadline.com data:; connect-src https://omdjovzztlopcwemmklf.supabase.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' https://image.tmdb.org https://s2-g1.glbimg.com https://cinemacomrapadura.com.br https://variety.com https://deadline.com https://covers.openlibrary.org https://archive.org https://*.archive.org https://books.google.com https://books.googleusercontent.com data:; connect-src https://omdjovzztlopcwemmklf.supabase.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Registro de Filmes</title>
   <script src="tema.js"></script>
@@ -18,6 +18,7 @@
         <a href="#painel" data-aba="painel">Painel</a>
         <a href="#registrar" data-aba="registrar">Registrar</a>
         <a href="#ano" data-aba="ano">Por ano</a>
+        <a href="#livros" data-aba="livros">Livros</a>
       </nav>
       <div class="topo-acoes">
         <button id="abrir-config" type="button" class="botao-icone" aria-label="Configurações"
@@ -205,6 +206,14 @@
                 <label>Ano de lançamento <input id="lancamento" type="number" min="1880" max="2100" step="1"></label>
               </div>
               <label>Plataforma <input id="plataforma" list="plataformas" maxlength="60"></label>
+              <div class="campo campo-resenha">
+                <label for="resenha">Resenha <span class="opcional">(opcional)</span></label>
+                <textarea id="resenha" maxlength="5000" rows="4" aria-describedby="resenha-contador"></textarea>
+                <div class="resenha-rodape">
+                  <label class="marcar"><input id="resenha-spoiler" type="checkbox"> Contém spoiler</label>
+                  <p id="resenha-contador" class="dica" data-contador="resenha"></p>
+                </div>
+              </div>
               <div class="acoes">
                 <button type="submit">Salvar filme</button>
                 <button type="reset" class="secundario">Limpar campos</button>
@@ -241,6 +250,14 @@
                 <label>Gênero <input id="serie-genero" list="generos" maxlength="60"></label>
                 <div id="generos-tmdb-serie" class="opcoes"></div>
                 <label>Plataforma <input id="serie-plataforma" list="plataformas" maxlength="60"></label>
+                <div class="campo campo-resenha">
+                  <label for="serie-resenha">Resenha <span class="opcional">(opcional)</span></label>
+                  <textarea id="serie-resenha" maxlength="5000" rows="4" aria-describedby="serie-resenha-contador"></textarea>
+                  <div class="resenha-rodape">
+                    <label class="marcar"><input id="serie-resenha-spoiler" type="checkbox"> Contém spoiler</label>
+                    <p id="serie-resenha-contador" class="dica" data-contador="serie-resenha"></p>
+                  </div>
+                </div>
                 <div class="acoes">
                   <button type="submit">Salvar série</button>
                   <button type="reset" class="secundario">Limpar campos</button>
@@ -297,12 +314,52 @@
             <option value="nota-asc">Menor nota</option>
             <option value="titulo">Título (A–Z)</option>
           </select>
+          <select id="filtro-resenha" aria-label="Resenha">
+            <option value="">Com ou sem resenha</option>
+            <option value="com">Só com resenha</option>
+            <option value="sem">Só sem resenha</option>
+          </select>
         </div>
 
         <article class="cartao">
           <p id="resumo-ano" class="resumo"></p>
+          <p class="dica dica-lista">Clique ou toque num registro para escrever ou ler a resenha.</p>
           <ol id="lista-ano" class="lista lista-ano"></ol>
         </article>
+      </section>
+
+      <!-- Aba: Livros -->
+      <section id="aba-livros" class="aba" aria-labelledby="t-livros" hidden>
+        <div class="cabeca-aba">
+          <h1 id="t-livros" class="titulo-aba">Livros</h1>
+          <p class="sutil">Livros sobre cinema para ler, por categoria, e a minha estante</p>
+        </div>
+
+        <section class="cartao" aria-labelledby="t-recomendacoes">
+          <h2 id="t-recomendacoes">Recomendações</h2>
+          <div id="categorias-livros" class="opcoes categorias-livros" role="group" aria-label="Categoria"></div>
+          <p id="descricao-categoria" class="dica descricao-categoria" aria-live="polite"></p>
+          <ul id="lista-livros" class="livros"></ul>
+          <p id="nota-livros" class="dica nota-livros"></p>
+        </section>
+
+        <section class="cartao" aria-labelledby="t-estante">
+          <div class="cartao-cabeca">
+            <h2 id="t-estante" tabindex="-1">Minha estante</h2>
+            <div class="alternador" role="group" aria-label="Livros da estante">
+              <button type="button" data-estante="todos" aria-pressed="true">Todos</button>
+              <button type="button" data-estante="quero_ler" aria-pressed="false">Quero ler</button>
+              <button type="button" data-estante="lendo" aria-pressed="false">Lendo</button>
+              <button type="button" data-estante="lido" aria-pressed="false">Lidos</button>
+            </div>
+          </div>
+          <ul id="estante" class="lista estante"></ul>
+          <div class="busca-livro">
+            <label for="busca-livro">Adicionar outro livro à estante</label>
+            <input id="busca-livro" type="search" placeholder="Título ou autor" maxlength="100" autocomplete="off">
+            <div id="resultados-livro" class="opcoes resultados-livro"></div>
+          </div>
+        </section>
       </section>
 
       <!-- Aba: Perfil -->
@@ -393,17 +450,60 @@
       </div>
       <button id="fechar-detalhe" type="button" class="botao-icone fechar" aria-label="Fechar">✕</button>
     </dialog>
+
+    <!-- Resenha de um registro (aba Por ano) -->
+    <dialog id="dialogo-resenha" class="detalhe dialogo-resenha" aria-labelledby="resenha-titulo">
+      <div class="resenha-corpo">
+        <div class="resenha-cabeca">
+          <div class="resenha-capa"></div>
+          <div class="resenha-titulos">
+            <p class="detalhe-situacao">Resenha</p>
+            <h2 id="resenha-titulo"></h2>
+            <p id="resenha-meta" class="detalhe-meta"></p>
+          </div>
+        </div>
+
+        <div id="resenha-leitura" class="resenha-leitura" hidden>
+          <div id="resenha-aviso-spoiler" class="resenha-aviso-spoiler" hidden>
+            <p>Esta resenha contém spoiler.</p>
+            <button id="resenha-revelar" type="button" class="secundario">Mostrar a resenha</button>
+          </div>
+          <div id="resenha-texto" class="resenha-texto" tabindex="-1"></div>
+          <p id="resenha-data" class="dica"></p>
+          <div class="acoes">
+            <button id="resenha-editar" type="button">Editar resenha</button>
+            <button id="resenha-apagar" type="button" class="secundario">Apagar resenha</button>
+          </div>
+        </div>
+
+        <form id="form-resenha" class="formulario" hidden>
+          <label for="resenha-campo">Sua resenha</label>
+          <textarea id="resenha-campo" maxlength="5000" rows="10" aria-describedby="resenha-campo-contador"></textarea>
+          <div class="resenha-rodape">
+            <label class="marcar"><input id="resenha-campo-spoiler" type="checkbox"> Contém spoiler</label>
+            <p id="resenha-campo-contador" class="dica" data-contador="resenha-campo"></p>
+          </div>
+          <div class="acoes">
+            <button type="submit">Salvar resenha</button>
+            <button id="resenha-cancelar" type="button" class="secundario">Cancelar</button>
+          </div>
+        </form>
+      </div>
+      <button id="fechar-resenha" type="button" class="botao-icone fechar" aria-label="Fechar">✕</button>
+    </dialog>
   </main>
 
   <footer class="rodape">
     <p>Dados de filmes e séries: TMDB. Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</p>
     <p>Onde assistir: JustWatch. Notícias: g1, CinePOP, Cinema com Rapadura, Variety, Deadline e The Hollywood Reporter, com link para o texto original.</p>
+    <p>Livros: Open Library, Google Books e Wikidata. Cores: Catppuccin.</p>
   </footer>
 
   <p id="aviso" class="aviso" role="status" aria-live="polite"></p>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js" integrity="sha384-TcHRA3zBbn+Lexh5n+Oil4guNPOS3rjNDpGRAN46u/s/mB2IZ50ceC6TYDU2yvgK" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous"></script>
+  <script src="livros-curados.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
