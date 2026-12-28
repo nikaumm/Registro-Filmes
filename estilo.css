@@ -9,6 +9,9 @@
      4,45:1 sobre o fundo, abaixo do mínimo de 4,5:1 para texto;
    - hover dos botões: 80% mauve + 20% preto (claro) ou branco (escuro);
    - fundo dos alertas: 14% (claro) ou 12% (escuro) de yellow sobre o base.
+   Perigo (excluir) = red da paleta: 4,8:1 sobre o base no claro e 7,1:1 no escuro.
+   No hover o botão fica cheio de red com o texto dos botões (4,8:1 e 8,1:1): um fundo
+   só tingido de red (12%) deixaria o texto do claro em 3,9:1.
    ===================================================================== */
 :root {
   color-scheme: light;
@@ -37,6 +40,8 @@
 
   --cor-alerta-fundo: #ede3d7;
   --cor-alerta-borda: #df8e1d;
+
+  --cor-perigo: #d20f39;
 
   --sombra: 0 1px 2px rgb(76 79 105 / 6%), 0 6px 20px rgb(76 79 105 / 8%);
 
@@ -73,6 +78,8 @@
 
   --cor-alerta-fundo: #38363d;
   --cor-alerta-borda: #f9e2af;
+
+  --cor-perigo: #f38ba8;
 
   --sombra: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
 }
@@ -227,6 +234,18 @@ button.discreto {
 button.discreto:hover {
   color: var(--cor-texto);
   background: transparent;
+}
+
+/* Ação que apaga algo de vez (Excluir registro) */
+button.perigo {
+  color: var(--cor-perigo);
+  background: transparent;
+  border-color: var(--cor-perigo);
+}
+
+button.perigo:hover {
+  color: var(--cor-texto-botao);
+  background: var(--cor-perigo);
 }
 
 /* =====================================================================
@@ -1605,7 +1624,8 @@ legend {
   margin-top: 6px;
 }
 
-.detalhe .fechar {
+.detalhe .fechar,
+.detalhe .editar-dados {
   position: absolute;
   top: 10px;
   right: 10px;
@@ -1615,9 +1635,15 @@ legend {
   font-size: 16px;
 }
 
-.detalhe .fechar:hover {
+.detalhe .fechar:hover,
+.detalhe .editar-dados:hover {
   color: #fff;
   background: rgb(0 0 0 / 75%);
+}
+
+/* Lápis da janela da resenha, à esquerda do ✕: 10px + 40px do ✕ + 6px de espaço */
+.detalhe .editar-dados {
+  right: 56px;
 }
 
 /* =====================================================================
@@ -1836,13 +1862,14 @@ legend {
   display: flex;
   align-items: center;
   gap: 16px;
-  /* espaço para o botão de fechar */
-  padding-right: 40px;
+  /* espaço para os botões de editar e de fechar (dois de 40px), para o título nunca ficar embaixo deles */
+  padding-right: 84px;
 }
 
+/* No celular a capa encolhe um pouco: sobra mais largura para o título ao lado dos dois botões */
 .resenha-capa {
   flex: none;
-  width: 64px;
+  width: 56px;
 }
 
 .resenha-capa .poster {
@@ -1892,6 +1919,31 @@ legend {
 .dialogo-resenha textarea {
   min-height: 220px;
   line-height: 1.6;
+}
+
+/* Edição dos dados: cada grupo de campos se comporta como o próprio formulário */
+.campos-dados {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+
+/* Erros e avisos dentro da janela: o aviso de baixo da página ficaria atrás do fundo escuro dela */
+.mensagem-dialogo {
+  padding: 10px 14px;
+  background: var(--cor-alerta-fundo);
+  border: 1px solid var(--cor-alerta-borda);
+  border-radius: var(--raio-pequeno);
+  font-size: 14px;
+}
+
+.mensagem-dialogo:empty {
+  display: none;
+}
+
+/* Excluir fica afastado de Salvar e Cancelar, do outro lado */
+.acoes .perigo {
+  margin-left: auto;
 }
 
 /* =====================================================================

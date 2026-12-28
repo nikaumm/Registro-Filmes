@@ -322,8 +322,8 @@
         </div>
 
         <article class="cartao">
-          <p id="resumo-ano" class="resumo"></p>
-          <p class="dica dica-lista">Clique ou toque num registro para escrever ou ler a resenha.</p>
+          <p id="resumo-ano" class="resumo" tabindex="-1"></p>
+          <p class="dica dica-lista">Clique ou toque num registro para escrever ou ler a resenha. Na janela, o lápis edita ou exclui o registro.</p>
           <ol id="lista-ano" class="lista lista-ano"></ol>
         </article>
       </section>
@@ -457,7 +457,7 @@
         <div class="resenha-cabeca">
           <div class="resenha-capa"></div>
           <div class="resenha-titulos">
-            <p class="detalhe-situacao">Resenha</p>
+            <p id="resenha-rotulo" class="detalhe-situacao">Resenha</p>
             <h2 id="resenha-titulo"></h2>
             <p id="resenha-meta" class="detalhe-meta"></p>
           </div>
@@ -488,7 +488,54 @@
             <button id="resenha-cancelar" type="button" class="secundario">Cancelar</button>
           </div>
         </form>
+
+        <!-- Edição dos dados do registro (lápis). Os limites são os mesmos dos formulários da aba Registrar.
+             Só o grupo do tipo aberto fica visível e habilitado (o outro fica fora da validação). -->
+        <form id="form-dados" class="formulario" aria-labelledby="resenha-rotulo" hidden>
+          <fieldset id="dados-filme" class="campos-dados" hidden disabled>
+            <label>Título <input id="dados-titulo" required maxlength="200" autocomplete="off"></label>
+            <div class="linha-2">
+              <label>Nota (0 a 10) <input id="dados-nota" type="number" min="0" max="10" step="0.05" required></label>
+              <label>Data em que assistiu <input id="dados-data" type="date" required></label>
+            </div>
+            <label>Gênero <input id="dados-genero" list="generos" maxlength="60"></label>
+            <div class="linha-2">
+              <label>Duração (min) <input id="dados-minutos" type="number" min="1" step="1"></label>
+              <label>Ano de lançamento <input id="dados-lancamento" type="number" min="1880" max="2100" step="1"></label>
+            </div>
+            <label>Plataforma <input id="dados-plataforma" list="plataformas" maxlength="60"></label>
+          </fieldset>
+
+          <fieldset id="dados-serie" class="campos-dados" hidden disabled>
+            <label>Série <input id="dados-serie-titulo" required maxlength="200" autocomplete="off"></label>
+            <div class="linha-2">
+              <label>Temporada <input id="dados-serie-temporada" type="number" min="1" max="999" step="1" placeholder="Ex.: 1"></label>
+              <label>Nota (0 a 10) <input id="dados-serie-nota" type="number" min="0" max="10" step="0.05" aria-describedby="dados-dica-nota-serie"></label>
+            </div>
+            <p id="dados-dica-nota-serie" class="dica">Deixe a nota em branco se ainda está assistindo.</p>
+            <div class="linha-2">
+              <label>Início <input id="dados-serie-inicio" type="date" required></label>
+              <label>Fim <input id="dados-serie-fim" type="date"></label>
+            </div>
+            <label>Gênero <input id="dados-serie-genero" list="generos" maxlength="60"></label>
+            <label>Plataforma <input id="dados-serie-plataforma" list="plataformas" maxlength="60"></label>
+          </fieldset>
+
+          <p class="dica">A capa e a ligação com o TMDB não mudam aqui.</p>
+          <p id="dados-mensagem" class="mensagem-dialogo" role="alert"></p>
+          <div class="acoes">
+            <button id="dados-salvar" type="submit">Salvar alterações</button>
+            <button id="dados-cancelar" type="button" class="secundario">Cancelar</button>
+            <button id="dados-excluir" type="button" class="perigo">Excluir registro</button>
+          </div>
+        </form>
       </div>
+      <button id="editar-dados" type="button" class="botao-icone editar-dados" aria-label="Editar dados" title="Editar dados">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+        </svg>
+      </button>
       <button id="fechar-resenha" type="button" class="botao-icone fechar" aria-label="Fechar">✕</button>
     </dialog>
   </main>

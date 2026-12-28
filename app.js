@@ -229,9 +229,10 @@ async function carregarAba(nome) {
 }
 
 // Depois de salvar algo, as outras abas recarregam na próxima vez que forem abertas.
-function marcarDesatualizado() {
+// abaAtual = a aba que já foi atualizada à mão (por padrão, a que está aberta).
+function marcarDesatualizado(abaAtual = abaDoEndereco()) {
   abasCarregadas.clear();
-  abasCarregadas.add(abaDoEndereco());
+  abasCarregadas.add(abaAtual);
 }
 
 window.addEventListener("hashchange", () => {
@@ -1305,6 +1306,84 @@ for (const botao of document.querySelectorAll("[data-registro]")) {
   });
 }
 
+// ---------- Campos de um registro (usados no registro novo e na edição) ----------
+// Registro e edição montam as colunas pela mesma função: assim as regras não divergem.
+// Recebem os valores digitados (texto, como vêm dos campos) e devolvem { campos } ou
+// { erro, campo } (campo = chave do valor que precisa ser corrigido).
+const DATA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+const ERRO_NOTA = "Informe uma nota de 0 a 10.";
+
+function temporadaValida(valor) {
+  const numero = Number(valor);
+  return Number.isInteger(numero) && numero > 0 ? numero : null;
+}
+
+// O campo de data aceita anos com mais de 4 dígitos em alguns navegadores: só AAAA-MM-DD passa.
+function dataInvalida(valor) {
+  return valor !== "" && !DATA_ISO.test(valor);
+}
+
+// exigirNota / exigirData: sempre no registro novo; na edição, só se o registro já tinha
+// (um registro antigo sem data pode ter outro campo corrigido sem inventar uma data).
+function camposDoFilme(valores, { exigirNota = true, exigirData = true } = {}) {
+  // Título só com espaços viraria null, e um registro sem título some de todas as listas.
+  const titulo = textoOuNulo(valores.titulo);
+  if (!titulo) return { erro: "Informe o título.", campo: "titulo" };
+  const nota = valores.nota === "" ? null : Number(valores.nota);
+  if ((nota === null && exigirNota) || (nota !== null && !(nota >= 0 && nota <= 10))) {
+    return { erro: ERRO_NOTA, campo: "nota" };
+  }
+  if ((valores.data === "" && exigirData) || dataInvalida(valores.data)) {
+    return { erro: "Informe uma data válida.", campo: "data" };
+  }
+  const campos = {
+    titulo,
+    nota,
+    data_assistido: valores.data === "" ? null : valores.data,
+    genero: textoOuNulo(valores.genero),
+    minutos: numeroOuNulo(valores.minutos),
+    ano_lancamento: numeroOuNulo(valores.lancamento),
+    plataforma: textoOuNulo(valores.plataforma),
+  };
+  // A aba Por ano filtra por esta coluna: ela acompanha a data.
+  if (valores.data !== "") campos.ano_assistido = Number(valores.data.slice(0, 4));
+  return { campos };
+}
+
+function camposDaSerie(valores, { exigirInicio = true } = {}) {
+  let titulo = textoOuNulo(valores.titulo);
+  if (!titulo) return { erro: "Informe o título.", campo: "titulo" };
+  const nota = numeroOuNulo(valores.nota);
+  if (nota !== null && !(nota >= 0 && nota <= 10)) return { erro: ERRO_NOTA, campo: "nota" };
+  if ((valores.inicio === "" && exigirInicio) || dataInvalida(valores.inicio)) {
+    return { erro: "Informe uma data de início válida.", campo: "inicio" };
+  }
+  if (dataInvalida(valores.fim)) return { erro: "Informe uma data de fim válida.", campo: "fim" };
+  if (valores.fim && valores.inicio && valores.fim < valores.inicio) {
+    return { erro: "O fim precisa ser depois do início.", campo: "fim" };
+  }
+  // Sem temporada, ainda aceita "Nome S2" digitado à mão.
+  let temporada = temporadaValida(valores.temporada);
+  if (!temporada) {
+    const separado = separarTemporada(titulo);
+    titulo = separado.nome;
+    temporada = separado.temporada;
+  }
+  const campos = {
+    titulo,
+    temporada,
+    nota,
+    inicio: valores.inicio === "" ? null : valores.inicio,
+    fim: valores.fim === "" ? null : valores.fim,
+    genero: textoOuNulo(valores.genero),
+    plataforma: textoOuNulo(valores.plataforma),
+  };
+  // O ano da série na aba Por ano é o do fim (ou do início, se ainda não terminou).
+  const base = valores.fim || valores.inicio;
+  if (base) campos.ano_referencia = Number(base.slice(0, 4));
+  return { campos };
+}
+
 // =====================================================================
 // 8. Registrar filme (com busca no TMDB)
 // =====================================================================
@@ -1477,16 +1556,22 @@ elemento("form-filme").addEventListener("reset", () => {
 elemento("form-filme").addEventListener("submit", async (evento) => {
   evento.preventDefault();
 
-  const data = elemento("data").value;
+  const lido = camposDoFilme({
+    titulo: elemento("titulo").value,
+    nota: elemento("nota").value,
+    data: elemento("data").value,
+    genero: elemento("genero").value,
+    minutos: elemento("minutos").value,
+    lancamento: elemento("lancamento").value,
+    plataforma: elemento("plataforma").value,
+  });
+  if (lido.erro) {
+    avisar(lido.erro);
+    return;
+  }
+
   const novoFilme = {
-    ano_assistido: Number(data.slice(0, 4)),
-    titulo: textoOuNulo(elemento("titulo").value),
-    nota: Number(elemento("nota").value),
-    data_assistido: data,
-    genero: textoOuNulo(elemento("genero").value),
-    minutos: numeroOuNulo(elemento("minutos").value),
-    ano_lancamento: numeroOuNulo(elemento("lancamento").value),
-    plataforma: textoOuNulo(elemento("plataforma").value),
+    ...lido.campos,
     poster: urlPoster(posterFilme) ? posterFilme : null,
     ...dadosDaResenha("resenha", "resenha-spoiler"),
   };
@@ -1534,8 +1619,7 @@ function usarListaDeTemporadas(usar) {
 
 function lerTemporada() {
   const campo = elemento("serie-temporada-lista").hidden ? elemento("serie-temporada") : elemento("serie-temporada-lista");
-  const valor = Number(campo.value);
-  return Number.isInteger(valor) && valor > 0 ? valor : null;
+  return temporadaValida(campo.value);
 }
 
 // Capa da temporada no idioma escolhido; sem ela, a capa da série.
@@ -1671,32 +1755,23 @@ elemento("form-serie").addEventListener("reset", () => {
 elemento("form-serie").addEventListener("submit", async (evento) => {
   evento.preventDefault();
 
-  const inicio = elemento("serie-inicio").value;
-  const fim = elemento("serie-fim").value;
-  if (fim && fim < inicio) {
-    avisar("O fim precisa ser depois do início.");
+  const lido = camposDaSerie({
+    titulo: elemento("serie-titulo").value,
+    temporada: String(lerTemporada() ?? ""),
+    nota: elemento("serie-nota").value,
+    inicio: elemento("serie-inicio").value,
+    fim: elemento("serie-fim").value,
+    genero: elemento("serie-genero").value,
+    plataforma: elemento("serie-plataforma").value,
+  });
+  if (lido.erro) {
+    avisar(lido.erro);
     return;
-  }
-
-  // Sem TMDB, ainda aceita "Nome S2" digitado à mão.
-  let titulo = textoOuNulo(elemento("serie-titulo").value);
-  let temporada = lerTemporada();
-  if (titulo && !temporada) {
-    const separado = separarTemporada(titulo);
-    titulo = separado.nome;
-    temporada = separado.temporada;
   }
 
   const poster = posterDaTemporada();
   const novaSerie = {
-    ano_referencia: Number((fim || inicio).slice(0, 4)),
-    titulo,
-    temporada,
-    nota: numeroOuNulo(elemento("serie-nota").value),
-    inicio,
-    fim: fim === "" ? null : fim,
-    genero: textoOuNulo(elemento("serie-genero").value),
-    plataforma: textoOuNulo(elemento("serie-plataforma").value),
+    ...lido.campos,
     poster: urlPoster(poster) ? poster : null,
     ...dadosDaResenha("serie-resenha", "serie-resenha-spoiler"),
   };
@@ -1724,22 +1799,30 @@ elemento("form-serie").addEventListener("submit", async (evento) => {
 // =====================================================================
 const estadoAno = { tipo: "filme", ano: null, anos: { filme: [], serie: [] }, registros: [], consulta: 0 };
 
-async function carregarAnos() {
+// Lê os anos que têm filmes e séries. Devolve o erro (ou null). Separada de carregarAnos
+// porque a edição e a exclusão de um registro também precisam refazer a lista de anos.
+async function lerAnos() {
   const [filmes, series] = await Promise.all([
     banco.from("kpi_ano").select("ano"),
     banco.from("series").select("ano_referencia").not("titulo", "is", null),
   ]);
 
   const erro = filmes.error || series.error;
+  if (erro) return erro;
+
+  const decrescente = (lista) => [...new Set(lista.filter(Boolean).map(Number))].sort((a, b) => b - a);
+  estadoAno.anos.filme = decrescente(filmes.data.map((l) => l.ano));
+  estadoAno.anos.serie = decrescente(series.data.map((l) => l.ano_referencia));
+  return null;
+}
+
+async function carregarAnos() {
+  const erro = await lerAnos();
   if (erro) {
     abasCarregadas.delete("ano");
     explicarErro("Não consegui carregar os anos", erro, false);
     return;
   }
-
-  const decrescente = (lista) => [...new Set(lista.filter(Boolean).map(Number))].sort((a, b) => b - a);
-  estadoAno.anos.filme = decrescente(filmes.data.map((l) => l.ano));
-  estadoAno.anos.serie = decrescente(series.data.map((l) => l.ano_referencia));
   await trocarTipoAno(estadoAno.tipo);
 }
 
@@ -1841,6 +1924,19 @@ function guardarCapasTentadas(chaves) {
     localStorage.setItem(CAPAS_TENTADAS, JSON.stringify(tentadas));
   } catch {
     // Sem espaço no navegador: a busca só será repetida da próxima vez.
+  }
+}
+
+// O título (ou o ano) de um registro sem capa foi corrigido: a capa volta a ser procurada
+// já na próxima vez, sem esperar os 30 dias da tentativa que falhou com o título antigo.
+function esquecerTentativaDeCapa(chave) {
+  const tentadas = lerCapasTentadas();
+  if (!(chave in tentadas)) return;
+  delete tentadas[chave];
+  try {
+    localStorage.setItem(CAPAS_TENTADAS, JSON.stringify(tentadas));
+  } catch {
+    // nada a fazer: só fica valendo a tentativa antiga
   }
 }
 
@@ -2057,7 +2153,23 @@ elemento("filtro-busca").addEventListener("input", mostrarListaAno);
 // =====================================================================
 const LIMITE_RESENHA = 5000;
 // Registro aberto no diálogo, a tabela dele e o texto como estava ao abrir o editor.
-const estadoResenha = { tipo: null, registro: null, original: null, revelada: false, salvando: false };
+// modo: "leitura" (resenha salva), "resenha" (editor da resenha) ou "dados" (edição dos dados).
+// dados: valores dos campos ao abrir a edição dos dados (para saber se algo mudou).
+// modoAnterior: para onde o Cancelar da edição dos dados volta.
+const estadoResenha = {
+  tipo: null, registro: null, original: null, revelada: false, salvando: false,
+  modo: null, dados: null, modoAnterior: null,
+};
+
+// Um só lugar decide o que aparece em cada modo da janela.
+function definirModoResenha(modo) {
+  estadoResenha.modo = modo;
+  elemento("resenha-leitura").hidden = modo !== "leitura";
+  elemento("form-resenha").hidden = modo !== "resenha";
+  elemento("form-dados").hidden = modo !== "dados";
+  elemento("editar-dados").hidden = modo === "dados";
+  elemento("resenha-rotulo").textContent = modo === "dados" ? "Editar dados" : "Resenha";
+}
 
 function temResenha(registro) {
   return typeof registro?.resenha === "string" && registro.resenha.trim() !== "";
@@ -2112,6 +2224,9 @@ function abrirResenha(tipo, registro) {
   estadoResenha.tipo = tipo;
   estadoResenha.registro = registro;
   estadoResenha.revelada = false;
+  estadoResenha.dados = null;
+  estadoResenha.modoAnterior = null;
+  mensagemDados("");
 
   const titulo = tituloDoRegistro(tipo, registro);
   const capa = criarPoster(registro.poster, titulo, "w154");
@@ -2130,8 +2245,7 @@ function abrirResenha(tipo, registro) {
 function mostrarLeituraResenha() {
   const { registro } = estadoResenha;
   estadoResenha.original = null;
-  elemento("form-resenha").hidden = true;
-  elemento("resenha-leitura").hidden = false;
+  definirModoResenha("leitura");
 
   const esconder = registro.resenha_spoiler && !estadoResenha.revelada;
   elemento("resenha-aviso-spoiler").hidden = !esconder;
@@ -2186,7 +2300,9 @@ function descartarRascunho(tipo, registro) {
   }
 }
 
-function editarResenha() {
+// silencioso: sem o aviso de rascunho recuperado (ao voltar da edição dos dados o texto
+// só continua no campo; ele não "voltou").
+function editarResenha(silencioso = false) {
   const { tipo, registro } = estadoResenha;
   const campo = elemento("resenha-campo");
   const spoiler = elemento("resenha-campo-spoiler");
@@ -2197,16 +2313,15 @@ function editarResenha() {
   spoiler.checked = rascunho?.spoiler ?? estadoResenha.original.spoiler;
   atualizarContadorResenha("resenha-campo");
 
-  elemento("resenha-leitura").hidden = true;
-  elemento("form-resenha").hidden = false;
+  definirModoResenha("resenha");
   campo.focus();
   campo.setSelectionRange(campo.value.length, campo.value.length);
-  if (rascunho && editandoComMudancas()) avisar("Rascunho recuperado: o texto que você não salvou voltou para o campo.", 6000);
+  if (!silencioso && rascunho && editandoComMudancas()) avisar("Rascunho recuperado: o texto que você não salvou voltou para o campo.", 6000);
 }
 
 function editandoComMudancas() {
   const { original } = estadoResenha;
-  if (!original || elemento("form-resenha").hidden) return false;
+  if (!original || estadoResenha.modo !== "resenha") return false;
   return elemento("resenha-campo").value !== original.texto ||
     elemento("resenha-campo-spoiler").checked !== original.spoiler;
 }
@@ -2214,39 +2329,64 @@ function editandoComMudancas() {
 elemento("resenha-campo").addEventListener("input", guardarRascunho);
 elemento("resenha-campo-spoiler").addEventListener("change", guardarRascunho);
 
-// Pergunta antes de descartar um texto alterado. Devolve false se a pessoa quis continuar.
+// Há algo alterado e não salvo no modo atual da janela?
+function alteracoesPendentes() {
+  if (estadoResenha.modo === "resenha") return editandoComMudancas();
+  if (estadoResenha.modo === "dados") return dadosMudaram();
+  return false;
+}
+
+// Pergunta antes de descartar um texto ou dados alterados. Devolve false se a pessoa quis continuar.
 function podeDescartar() {
-  if (!editandoComMudancas()) return true;
-  if (!confirm("Descartar o que você escreveu?")) return false;
-  descartarRascunho(estadoResenha.tipo, estadoResenha.registro);
+  if (!alteracoesPendentes()) return true;
+  const dados = estadoResenha.modo === "dados";
+  if (!confirm(dados ? "Descartar as alterações nos dados?" : "Descartar o que você escreveu?")) return false;
+  // Descartar os dados não apaga o rascunho da resenha: ele é outra coisa e continua guardado.
+  if (!dados) descartarRascunho(estadoResenha.tipo, estadoResenha.registro);
   return true;
 }
 
 // forcar = fecha sem perguntar (quando o endereço da página muda). O rascunho fica guardado.
-function fecharResenha(forcar = false) {
+// alternativa = chave da linha que recebe o foco se a do registro não estiver mais na lista.
+function fecharResenha(forcar = false, alternativa = null) {
   const dialogo = elemento("dialogo-resenha");
   if (!forcar) {
     if (estadoResenha.salvando) {
-      avisar("Aguarde: a resenha está sendo salva.");
+      // O aviso de baixo da página fica atrás do fundo escuro da janela: a mensagem vai dentro dela.
+      if (estadoResenha.modo === "dados") mensagemDados("Aguarde: salvando as alterações.");
+      else avisar("Aguarde: salvando as alterações.");
       return false;
     }
     if (!podeDescartar()) return false;
   }
   if (dialogo.open) dialogo.close();
-  limparResenha();
+  limparResenha(alternativa);
   return true;
 }
 
 // Esquece o registro aberto e devolve o foco à linha dele na lista.
-function limparResenha() {
+function limparResenha(alternativa = null) {
   const { tipo, registro } = estadoResenha;
   estadoResenha.registro = null;
   estadoResenha.original = null;
+  estadoResenha.modo = null;
+  estadoResenha.dados = null;
+  estadoResenha.modoAnterior = null;
   // A lista pode ter sido redesenhada: o foco volta para a linha do mesmo registro.
-  if (registro) {
-    const chave = chaveCapa(tipo, registro);
-    document.querySelector(`#lista-ano [data-capa="${CSS.escape(chave)}"] button`)?.focus();
+  if (registro) focarNaListaAno([chaveCapa(tipo, registro), alternativa]);
+}
+
+// Tenta cada chave na ordem. Se nenhuma linha existir mais (registro excluído, mudou de ano
+// ou saiu do filtro), o foco vai para o resumo do ano, e não se perde no começo da página.
+function focarNaListaAno(chaves) {
+  for (const chave of chaves) {
+    const botao = chave && document.querySelector(`#lista-ano [data-capa="${CSS.escape(chave)}"] button`);
+    if (botao) {
+      botao.focus();
+      return;
+    }
   }
+  if (!elemento("aba-ano").hidden) elemento("resumo-ano").focus();
 }
 
 // O navegador também pode fechar o diálogo sozinho (por exemplo, Esc apertado duas vezes seguidas,
@@ -2256,15 +2396,34 @@ elemento("dialogo-resenha").addEventListener("close", () => {
   if (estadoResenha.registro && !elemento("dialogo-resenha").open) limparResenha();
 });
 
+// Bloqueia (ou libera) os botões da janela enquanto algo é gravado.
+function ocuparDialogo(ocupado) {
+  const dialogo = elemento("dialogo-resenha");
+  dialogo.setAttribute("aria-busy", String(ocupado));
+  for (const botao of dialogo.querySelectorAll(".acoes button, #editar-dados")) botao.disabled = ocupado;
+}
+
+// Roda uma gravação com a janela bloqueada. "salvando" vira true antes de qualquer await:
+// um segundo clique (ou Enter) que chegue no meio já encontra a janela ocupada.
+async function comDialogoOcupado(acao) {
+  estadoResenha.salvando = true;
+  const ativo = document.activeElement;
+  ocuparDialogo(true);
+  try {
+    return await acao();
+  } finally {
+    estadoResenha.salvando = false;
+    ocuparDialogo(false);
+    // Desabilitar o botão focado tira o foco dele: devolve, se a janela continua aberta.
+    if (elemento("dialogo-resenha").open && ativo?.isConnected && document.activeElement !== ativo) ativo.focus();
+  }
+}
+
 // Grava no registro aberto. Devolve o registro salvo, ou null se não salvou.
 async function gravarResenha(dados, mensagem) {
   const { tipo, registro } = estadoResenha;
   if (!registro || estadoResenha.salvando) return null;
-  estadoResenha.salvando = true;
-  const botoes = elemento("dialogo-resenha").querySelectorAll(".acoes button");
-  for (const botao of botoes) botao.disabled = true;
-
-  try {
+  return await comDialogoOcupado(async () => {
     const { data, error } = await banco
       .from(tipo === "filme" ? "filmes" : "series")
       .update(dados)
@@ -2286,10 +2445,7 @@ async function gravarResenha(dados, mensagem) {
     mostrarListaAno();
     avisar(mensagem);
     return registro;
-  } finally {
-    estadoResenha.salvando = false;
-    for (const botao of botoes) botao.disabled = false;
-  }
+  });
 }
 
 // O diálogo ainda mostra o registro que acabou de ser salvo?
@@ -2324,7 +2480,8 @@ elemento("form-resenha").addEventListener("submit", async (evento) => {
   }
 });
 
-elemento("resenha-editar").addEventListener("click", editarResenha);
+// Sem passar o evento: editarResenha(silencioso) leria o evento como "true".
+elemento("resenha-editar").addEventListener("click", () => editarResenha());
 
 elemento("resenha-apagar").addEventListener("click", async () => {
   const titulo = tituloDoRegistro(estadoResenha.tipo, estadoResenha.registro);
@@ -2361,6 +2518,326 @@ elemento("dialogo-resenha").addEventListener("click", (evento) => {
   const dialogo = evento.currentTarget;
   if (evento.target === dialogo && inicioDoCliqueResenha === dialogo) fecharResenha();
 });
+
+// ---------- Editar e excluir o registro (lápis da janela) ----------
+// A edição muda só os dados digitados pela pessoa. A ligação com o TMDB (tmdb_id, gêneros e
+// nota do TMDB) e a capa ficam como estão, e o status da série é calculado pelo próprio banco.
+const IDS_DADOS = {
+  filme: {
+    titulo: "dados-titulo", nota: "dados-nota", data: "dados-data", genero: "dados-genero",
+    minutos: "dados-minutos", lancamento: "dados-lancamento", plataforma: "dados-plataforma",
+  },
+  serie: {
+    titulo: "dados-serie-titulo", temporada: "dados-serie-temporada", nota: "dados-serie-nota",
+    inicio: "dados-serie-inicio", fim: "dados-serie-fim", genero: "dados-serie-genero",
+    plataforma: "dados-serie-plataforma",
+  },
+};
+// Lista branca: o UPDATE só leva estas colunas (mais a coluna do ano, que acompanha a data).
+const COLUNAS_EDITAVEIS = {
+  filme: ["titulo", "nota", "data_assistido", "genero", "minutos", "ano_lancamento", "plataforma"],
+  serie: ["titulo", "temporada", "nota", "inicio", "fim", "genero", "plataforma"],
+};
+const COLUNA_ANO = { filme: "ano_assistido", serie: "ano_referencia" };
+const TABELA = { filme: "filmes", serie: "series" };
+
+function mensagemDados(texto) {
+  elemento("dados-mensagem").textContent = texto;
+}
+
+// Registro do banco → texto de cada campo do formulário.
+function valoresDoRegistro(tipo, registro) {
+  const texto = (valor) => (valor === null || valor === undefined ? "" : String(valor));
+  return tipo === "filme"
+    ? {
+      titulo: texto(registro.titulo), nota: texto(registro.nota), data: texto(registro.data_assistido),
+      genero: texto(registro.genero), minutos: texto(registro.minutos),
+      lancamento: texto(registro.ano_lancamento), plataforma: texto(registro.plataforma),
+    }
+    : {
+      titulo: texto(registro.titulo), temporada: texto(registro.temporada), nota: texto(registro.nota),
+      inicio: texto(registro.inicio), fim: texto(registro.fim), genero: texto(registro.genero),
+      plataforma: texto(registro.plataforma),
+    };
+}
+
+function lerCamposDados(tipo) {
+  return Object.fromEntries(Object.entries(IDS_DADOS[tipo]).map(([chave, id]) => [chave, elemento(id).value]));
+}
+
+function dadosMudaram() {
+  const { tipo, dados } = estadoResenha;
+  return Boolean(dados) && JSON.stringify(lerCamposDados(tipo)) !== JSON.stringify(dados);
+}
+
+// Nota antiga fora do passo de 0,05 (por exemplo 7,18) não pode travar a edição de outro campo.
+function passoDaNota(nota) {
+  return Math.round(Number(nota ?? 0) * 100) % 5 === 0 ? "0.05" : "any";
+}
+
+function abrirEdicaoDados() {
+  const { tipo, registro } = estadoResenha;
+  const filme = tipo === "filme";
+  // O grupo do outro tipo fica desabilitado: campo desabilitado não entra na validação do formulário
+  // (um campo obrigatório escondido impediria o envio sem mostrar nada).
+  elemento("dados-filme").hidden = !filme;
+  elemento("dados-filme").disabled = !filme;
+  elemento("dados-serie").hidden = filme;
+  elemento("dados-serie").disabled = filme;
+
+  const valores = valoresDoRegistro(tipo, registro);
+  for (const [chave, id] of Object.entries(IDS_DADOS[tipo])) elemento(id).value = valores[chave];
+  // Registro antigo sem nota, data ou início pode continuar sem: a edição não obriga a inventar.
+  if (filme) {
+    elemento("dados-nota").required = registro.nota !== null && registro.nota !== undefined;
+    elemento("dados-data").required = Boolean(registro.data_assistido);
+    elemento("dados-nota").step = passoDaNota(registro.nota);
+  } else {
+    elemento("dados-serie-inicio").required = Boolean(registro.inicio);
+    elemento("dados-serie-nota").step = passoDaNota(registro.nota);
+  }
+
+  // Lido de volta depois de preencher: é com isto que "mudou alguma coisa?" compara.
+  estadoResenha.dados = lerCamposDados(tipo);
+  estadoResenha.modoAnterior = estadoResenha.modo;
+  mensagemDados("");
+  definirModoResenha("dados");
+  elemento("dialogo-resenha").scrollTop = 0;
+  const campo = elemento(IDS_DADOS[tipo].titulo);
+  campo.focus();
+  campo.setSelectionRange(campo.value.length, campo.value.length);
+}
+
+// Cancelar: volta ao modo de onde o lápis foi clicado, e o foco volta para o lápis.
+function voltarParaResenha() {
+  const { registro, modoAnterior } = estadoResenha;
+  estadoResenha.dados = null;
+  mensagemDados("");
+  if (modoAnterior === "leitura" && temResenha(registro)) mostrarLeituraResenha();
+  else editarResenha(true);
+  elemento("editar-dados").focus();
+}
+
+// Compara o valor salvo com o novo ("" e null contam como vazio; números com 2 casas).
+function mesmoValor(salvo, novo) {
+  const vazio = (valor) => valor === null || valor === undefined || valor === "";
+  if (vazio(salvo) || vazio(novo)) return vazio(salvo) && vazio(novo);
+  if (typeof novo === "number") return Math.round(Number(salvo) * 100) === Math.round(novo * 100);
+  return String(salvo) === String(novo);
+}
+
+// Só as colunas que mudaram: o UPDATE não sobrescreve o que outra parte do site gravou
+// nesse meio-tempo (a capa encontrada agora, por exemplo) e "nada mudou" não chega ao banco.
+function mudancasDoRegistro(tipo, registro, campos) {
+  const mudou = {};
+  for (const coluna of COLUNAS_EDITAVEIS[tipo]) {
+    if (coluna in campos && !mesmoValor(registro[coluna], campos[coluna])) mudou[coluna] = campos[coluna];
+  }
+  const ano = COLUNA_ANO[tipo];
+  if (Object.keys(mudou).length > 0 && campos[ano] !== undefined && Number(registro[ano]) !== campos[ano]) {
+    mudou[ano] = campos[ano];
+  }
+  return mudou;
+}
+
+// Copia do banco só as colunas enviadas (e o status, que o banco recalcula). Copiar a linha
+// inteira poderia trocar uma capa recém-encontrada pelo valor antigo.
+function aplicarNaLista(registro, linha, colunas) {
+  const copiar = (alvo) => {
+    for (const coluna of colunas) if (coluna in linha) alvo[coluna] = linha[coluna];
+    if ("status" in linha) alvo.status = linha.status;
+  };
+  copiar(registro);
+  // A lista pode ter sido recarregada com a janela aberta: o objeto dela pode ser outro.
+  for (const outro of estadoAno.registros) if (outro !== registro && outro.id === registro.id) copiar(outro);
+}
+
+// Chave da linha que recebe o foco se a do registro sair da lista: a seguinte, ou a anterior.
+function chaveDoVizinho(tipo, registro) {
+  const chaves = [...document.querySelectorAll("#lista-ano > li[data-capa]")].map((li) => li.dataset.capa);
+  const posicao = chaves.indexOf(chaveCapa(tipo, registro));
+  if (posicao === -1) return null;
+  return chaves[posicao + 1] ?? chaves[posicao - 1] ?? null;
+}
+
+function preencherSugestoesDeNovo() {
+  preencherSugestoes("genero", "generos");
+  preencherSugestoes("plataforma", "plataformas");
+}
+
+// O registro saiu do ano aberto (mudou de ano ou foi excluído): refaz a lista de anos.
+// Se o ano aberto ficou vazio, segue o registro para o ano novo (ou para o mais recente).
+async function mudouDeAno(tipo, registro, anoNovo) {
+  estadoAno.registros = estadoAno.registros.filter((r) => r.id !== registro.id);
+  const erro = await lerAnos();
+  if (erro) {
+    abasCarregadas.delete("ano");
+    explicarErro("Não consegui atualizar a lista de anos", erro, false);
+    preencherFiltros();
+    mostrarListaAno();
+    return;
+  }
+  if (!estadoAno.anos[tipo].includes(estadoAno.ano)) estadoAno.ano = anoNovo;
+  await trocarTipoAno(tipo);
+}
+
+// Erro do banco ao editar ou excluir, explicado dentro da janela (o aviso de baixo da página
+// ficaria atrás do fundo escuro dela). O que foi digitado continua nos campos.
+function falhaDeEdicao(texto, error) {
+  if (ehFalhaDeConexao(error)) {
+    mostrarPausado();
+    mensagemDados("Sem resposta do banco de dados. Confira a internet ou se o projeto do Supabase está " +
+      "pausado (o aviso aparece no topo da página ao fechar esta janela). O que você digitou continua aqui.");
+    return;
+  }
+  const motivo = {
+    "23514": "o banco recusou algum valor (confira a nota, as datas e os tamanhos)",
+    "23505": "já existe um registro igual a este",
+    "23502": "falta um campo obrigatório",
+    "22003": "um número está fora do limite",
+    "22007": "uma data é inválida",
+    "22008": "uma data é inválida",
+    "22P02": "um valor é inválido",
+    "42501": "o banco não deu permissão (veja no README como liberar a edição)",
+  }[error?.code];
+  if (motivo) mensagemDados(`${texto}: ${motivo}.`);
+  else mensagemDados(error?.message ? `${texto}: ${error.message}` : `${texto}.`);
+}
+
+async function salvarDados() {
+  const { tipo, registro } = estadoResenha;
+  if (!registro || estadoResenha.modo !== "dados") return;
+  if (estadoResenha.salvando) {
+    mensagemDados("Aguarde: salvando as alterações.");
+    return;
+  }
+  mensagemDados("");
+
+  const opcoes = tipo === "filme"
+    ? { exigirNota: registro.nota !== null && registro.nota !== undefined, exigirData: Boolean(registro.data_assistido) }
+    : { exigirInicio: Boolean(registro.inicio) };
+  const lido = (tipo === "filme" ? camposDoFilme : camposDaSerie)(lerCamposDados(tipo), opcoes);
+  if (lido.erro) {
+    mensagemDados(lido.erro);
+    elemento(IDS_DADOS[tipo][lido.campo]).focus();
+    return;
+  }
+  const mudancas = mudancasDoRegistro(tipo, registro, lido.campos);
+  if (Object.keys(mudancas).length === 0) {
+    mensagemDados("Nenhuma alteração para salvar.");
+    return;
+  }
+
+  // Calculados antes de a lista ser redesenhada.
+  const vizinho = chaveDoVizinho(tipo, registro);
+  const anoAntes = Number(registro[COLUNA_ANO[tipo]]);
+  const statusAntes = registro.status;
+
+  const resultado = await comDialogoOcupado(async () => {
+    // select("*"): devolve o status recalculado pelo banco, e 0 linhas quer dizer que
+    // o RLS não deixou alterar (o Supabase não dá erro nesse caso).
+    const { data, error } = await banco.from(TABELA[tipo]).update(mudancas).eq("id", registro.id).select("*");
+    if (error) {
+      falhaDeEdicao("Não foi possível salvar", error);
+      return null;
+    }
+    if (!data || data.length !== 1) {
+      mensagemDados("O banco não alterou o registro: ou a regra de acesso (RLS) não permite editar, " +
+        "ou ele não existe mais. Veja no README como liberar a edição no Supabase.");
+      return null;
+    }
+    const linha = data[0];
+    const anoDepois = Number(linha[COLUNA_ANO[tipo]]);
+    aplicarNaLista(registro, linha, Object.keys(mudancas));
+    // "ano", e não a aba do endereço: se a pessoa trocou de aba durante o salvamento, a aba
+    // nova já carregou os dados antigos e precisa recarregar na próxima vez.
+    marcarDesatualizado("ano");
+    if ("genero" in mudancas || "plataforma" in mudancas) preencherSugestoesDeNovo();
+    if (["titulo", "ano_lancamento", "temporada"].some((coluna) => coluna in mudancas) && !urlPoster(registro.poster)) {
+      esquecerTentativaDeCapa(chaveCapa(tipo, registro));
+    }
+    // Object.is: NaN igual a NaN (registro antigo sem ano não conta como mudança de ano).
+    if (!Object.is(anoDepois, anoAntes)) await mudouDeAno(tipo, registro, anoDepois);
+    else {
+      preencherFiltros();
+      mostrarListaAno();
+    }
+    return { linha, anoDepois };
+  });
+  if (!resultado) return;
+
+  const feminino = tipo === "serie";
+  const partes = [`${tituloDoRegistro(tipo, registro)} foi ${feminino ? "atualizada" : "atualizado"}.`];
+  if (!Object.is(resultado.anoDepois, anoAntes) && Number.isFinite(resultado.anoDepois)) {
+    partes.push(`Agora está em ${resultado.anoDepois}.`);
+  }
+  // Só o valor "Em andamento" é conhecido: a regra do status é do banco, e não daqui.
+  if (feminino && "status" in resultado.linha && resultado.linha.status !== statusAntes) {
+    if (resultado.linha.status === "Em andamento") partes.push("Voltou para em andamento.");
+    else if (statusAntes === "Em andamento") partes.push("Agora está concluída.");
+  }
+  if (aindaAberto(registro)) fecharResenha(true, vizinho);
+  // Depois de fechar: com a janela aberta o aviso ficaria atrás do fundo escuro.
+  avisar(partes.join(" "), 6000);
+}
+
+async function excluirRegistro() {
+  const { tipo, registro } = estadoResenha;
+  if (!registro || estadoResenha.salvando) return;
+  const titulo = tituloDoRegistro(tipo, registro);
+  const oQue = temResenha(registro) ? "O registro e a resenha serão apagados" : "O registro será apagado";
+  if (!confirm(`Excluir ${titulo}? ${oQue}. Não dá para desfazer.`)) return;
+
+  const vizinho = chaveDoVizinho(tipo, registro);
+  const excluiu = await comDialogoOcupado(async () => {
+    const { data, error } = await banco.from(TABELA[tipo]).delete().eq("id", registro.id).select("id");
+    if (error) {
+      falhaDeEdicao("Não foi possível excluir", error);
+      return false;
+    }
+    // Como no UPDATE: 0 linhas = o RLS não deixou excluir (ou o registro já não existia).
+    if (!data || data.length === 0) {
+      mensagemDados("O banco não excluiu o registro: ou a regra de acesso (RLS) não permite excluir, " +
+        "ou ele já não existe. Veja no README como liberar a exclusão no Supabase.");
+      return false;
+    }
+    descartarRascunho(tipo, registro);
+    marcarDesatualizado("ano");
+    preencherSugestoesDeNovo();
+    estadoAno.registros = estadoAno.registros.filter((r) => r.id !== registro.id);
+    // O ano ficou vazio: ele sai do seletor.
+    if (estadoAno.registros.length === 0) await mudouDeAno(tipo, registro, null);
+    else {
+      preencherFiltros();
+      mostrarListaAno();
+    }
+    return true;
+  });
+  if (!excluiu) return;
+  if (aindaAberto(registro)) fecharResenha(true, vizinho);
+  avisar(`${titulo} foi ${tipo === "serie" ? "excluída" : "excluído"}.`, 6000);
+}
+
+elemento("editar-dados").addEventListener("click", () => {
+  if (!estadoResenha.registro || estadoResenha.salvando || estadoResenha.modo === "dados") return;
+  // Se o editor da resenha estava aberto, o texto fica guardado como rascunho.
+  guardarRascunho();
+  abrirEdicaoDados();
+});
+
+elemento("dados-cancelar").addEventListener("click", () => {
+  if (estadoResenha.salvando || !podeDescartar()) return;
+  voltarParaResenha();
+});
+
+elemento("form-dados").addEventListener("submit", (evento) => {
+  evento.preventDefault();
+  salvarDados();
+});
+
+elemento("dados-excluir").addEventListener("click", excluirRegistro);
+// Uma mensagem antiga ("Nenhuma alteração", um erro) some assim que a pessoa mexe nos campos.
+elemento("form-dados").addEventListener("input", () => mensagemDados(""));
 
 // =====================================================================
 // 12. Livros (recomendações por categoria e estante)

@@ -42,6 +42,11 @@ para aprender SQL, APIs e desenvolvimento web na prática.
   resenha é lida, editada ou apagada. A opção "Contém spoiler" esconde o texto até eu clicar em
   "Mostrar a resenha". Os registros com resenha têm um selo, e há um filtro "Só com resenha";
   um texto não salvo fica guardado como rascunho no navegador até eu salvar ou descartar
+- **Editar e excluir registros**: na janela de um filme ou temporada (aba Por ano), o lápis abre todos
+  os dados do registro (título, nota, data, gênero, duração, ano de lançamento e plataforma; nas séries,
+  temporada, início e fim). Só os campos alterados são gravados, e o registro muda de ano sozinho se a
+  data mudar. Há também o botão "Excluir registro", com confirmação. A ligação com o TMDB e a capa não
+  mudam, e a resenha continua com o fluxo próprio
 - Séries "em andamento", listadas na aba Registrar (modo Série, abaixo do formulário),
   que concluo depois, com nota e data de fim
 - **Painel** com os indicadores numa coluna à esquerda e os gráficos (Chart.js) ocupando o resto
@@ -49,6 +54,7 @@ para aprender SQL, APIs e desenvolvimento web na prática.
   (desligada quando o aparelho pede menos movimento)
 - Aba **Por ano**: lista de filmes ou séries de cada ano, com a capa de cada um, troca de ano, busca
   e filtros (gênero, plataforma, nota mínima e ordenação) e um resumo (quantidade, nota média, horas).
+  Cada registro abre numa janela com a resenha e o lápis para editar ou excluir.
   Registros antigos sem capa têm a capa procurada no TMDB e salva no registro
 - Aba **Livros**: recomendações de livros sobre cinema por categoria (Estudo do cinema, Entretenimento,
   Base dos próximos lançamentos, Roteiro e técnica, Bastidores e biografias, Cinema brasileiro e
@@ -159,7 +165,9 @@ adaptar a função `feed`.
 ## Segurança
 
 - **Row Level Security:** cada linha só pode ser lida ou alterada pelo próprio dono (`auth.uid()`),
-  inclusive nas tabelas `perfil`, `favoritos` e `livros`.
+  inclusive nas tabelas `perfil`, `favoritos` e `livros`. Editar e excluir registros exige regra e
+  permissão (`grant`) de UPDATE e DELETE em `filmes` e `series`; o site confere se o banco alterou
+  mesmo a linha e avisa quando a regra não deixa (veja `supabase/alteracoes-editar-registros.sql`).
 - As views de KPI usam `security_invoker`, então também respeitam o RLS.
 - A chave `sb_publishable` no `app.js` é pública por natureza. Sem login, ela não dá acesso a dados.
 - O token do TMDB fica guardado como secret das Edge Functions e nunca vai para o navegador.
@@ -194,14 +202,18 @@ Tabelas `filmes` e `series` (com `temporada` e as colunas da resenha: `resenha`,
 O código das Edge Functions está em [`supabase/functions/tmdb/index.ts`](supabase/functions/tmdb/index.ts),
 [`supabase/functions/feed/index.ts`](supabase/functions/feed/index.ts) e
 [`supabase/functions/livros/index.ts`](supabase/functions/livros/index.ts), e as alterações do banco em
-[`supabase/alteracoes-temporadas-perfil-favoritos.sql`](supabase/alteracoes-temporadas-perfil-favoritos.sql) e
-[`supabase/alteracoes-resenhas-livros.sql`](supabase/alteracoes-resenhas-livros.sql).
+[`supabase/alteracoes-temporadas-perfil-favoritos.sql`](supabase/alteracoes-temporadas-perfil-favoritos.sql),
+[`supabase/alteracoes-resenhas-livros.sql`](supabase/alteracoes-resenhas-livros.sql) e
+[`supabase/alteracoes-editar-registros.sql`](supabase/alteracoes-editar-registros.sql) (opcional: regras de
+UPDATE e DELETE para editar e excluir registros, com consultas de conferência antes).
 
 ## Como rodar sua própria cópia
 
 1. Crie um projeto no [Supabase](https://supabase.com) e as tabelas `filmes` e `series` com RLS.
 2. Rode no SQL Editor, nesta ordem: `supabase/alteracoes-temporadas-perfil-favoritos.sql` e
-   `supabase/alteracoes-resenhas-livros.sql`.
+   `supabase/alteracoes-resenhas-livros.sql`. Para editar e excluir registros, o RLS e o `grant` precisam
+   permitir UPDATE e DELETE em `filmes` e `series`: confira com o passo 0 de
+   `supabase/alteracoes-editar-registros.sql` e rode o arquivo se faltar alguma coisa.
 3. Salve seu token do TMDB como secret `TMDB_TOKEN` (em Edge Functions → Secrets). As três funções usam o mesmo.
    Opcional: uma chave da API do Google Books como secret `GOOGLE_BOOKS_KEY` (sem ela, a busca de livros
    usa só a Open Library e não procura edições em português dos livros das próximas estreias).
